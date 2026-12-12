@@ -1,0 +1,23 @@
+scripts/
+  main.py
+  nucleo/              # sem tkinter, testável sem abrir janela
+    minecraft.py       # FACES, NORMAL, PROJECAO, EIXO_DO_LADO (fatos do jogo)
+    ajustes.py         # SALTO_MIN_BASE, EPS_BORDA... (parâmetros do algoritmo)
+    geometria.py  grade.py  imagens.py
+    retangulos.py  recesso.py  relevo.py
+    motor.py           # o antigo gerar_elementos, recebendo uma Parte
+  formas/              # uma forma = um arquivo
+    base.py            # contrato Forma/Parte
+    cubo.py  slab.py
+    escada.py  parede.py  cerca.py   # futuros
+    registro.py        # FORMAS = {"cubo": Cubo(), "slab": Slab(), ...}
+  projeto/
+    dados.py           # Textura, Molde, Bloco, Variacao (dataclasses)
+    arquivo.py         # salvar/abrir + migração de versões
+  pack/
+    caminhos.py        # namespaces e pastas (assets/minecraft/..., model_templates)
+    blockstate.py      # monta blockstates a partir da Forma
+    escritor.py        # grava tudo + manifesto
+  ui/
+    editor.py  janelas.py  visualizador.py  ferramentas.py
+  tests/

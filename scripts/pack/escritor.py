@@ -1,0 +1,319 @@
+"""Grava blocos no pack: templates (uma vez por molde), models do jogo, model do item,
+blockstates, texturas e o projeto para reimportar. Não usa janela (nada de tkinter),
+então dá para testar com uma pasta temporária."""
+
+import json
+import posixpath
+from dataclasses import dataclass, field
+
+from formas.registro import FORMA_DA_PARTE, PARTES
+from nucleo.texturas import nomes_das_texturas, nomes_dos_slots, texturas_usadas
+from pack import caminhos
+from pack.blockstate import Opcao, modelos_referenciados, montar_blockstate
+from pack.caminhos import CREDITO, MARCA, NS_JOGO, PREFIXO_TEXTURA, nome_de_recurso
+from pack.geracao import gerar_templates
+from pack.nomes import NomesDoBloco, prefixo_automatico
+
+
+@dataclass
+class Resultado:
+    arquivos: list = field(default_factory=list)  # caminhos gravados, relativos à raiz do pack
+    por_categoria: dict = field(default_factory=dict)
+    por_forma: dict = field(default_factory=dict)  # id da forma -> JSONs gravados (o manifesto)
+    blocos: list = field(default_factory=list)  # "oak_planks (prefixo oak, 2 variações)"
+    avisos: list = field(default_factory=list)
+    antigos: list = field(default_factory=list)  # gerados antes por este projeto, fora dele agora
+
+    def adicionar(self, categoria, caminho, forma=None):
+        self.arquivos.append(caminho)
+        self.por_categoria.setdefault(categoria, []).append(caminho)
+        if forma is not None:
+            self.por_forma.setdefault(forma, []).append(caminho)
+
+    def resumo(self):
+        linhas = [f"{len(self.arquivos)} arquivos gravados:"]
+        for categoria, caminhos_ in self.por_categoria.items():
+            if len(caminhos_) == 1:
+                linhas.append(f"  {categoria}: {caminhos_[0]}")
+            else:
+                linhas.append(f"  {len(caminhos_)} {categoria}  ({posixpath.commonpath(caminhos_)}/)")
+        if self.blocos:
+            linhas.append("Blocos: " + ", ".join(self.blocos))
+        return "\n".join(linhas)
+
+
+def modelo_do_jogo(nomes, parte, slots, nomes_png, molde=None):
+    """O model que o jogo usa: aponta para o template (do molde do projeto, ou de outro
+    molde, no caso de uma variação) e define as texturas."""
+    return {
+        "parent": nomes.template(parte, molde),
+        "textures": {slots[c]: PREFIXO_TEXTURA + nomes_png[c] for c in slots},
+        "credit": CREDITO,
+    }
+
+
+def opcoes_dos_modelos(nomes, pesos=(1,)):
+    """Opções de model de cada parte, para os blockstates: uma por variação, com o peso dela.
+    Vale para todas as partes registradas: o slab duplo usa o cubo, mesmo que o cubo não
+    esteja sendo gerado agora (o arquivo é conferido no fim)."""
+    return {
+        pid: [
+            Opcao(nomes.modelo_do_jogo(FORMA_DA_PARTE[pid], parte, k), peso)
+            for k, peso in enumerate(pesos, start=1)
+        ]
+        for pid, parte in PARTES.items()
+    }
+
+
+def _validar(blocos, formas, usados, slots):
+    for nomes, variacoes in blocos:
+        for texto in (nomes.nome, nomes.prefixo, nomes.molde):
+            if texto != nome_de_recurso(texto):
+                raise ValueError(f"Nome inválido para o Minecraft: '{texto}'.")
+        for k, v in enumerate(variacoes, start=1):
+            quem = f"o bloco '{nomes.nome}'" if k == 1 else f"a variação {k} do bloco '{nomes.nome}'"
+            if not isinstance(v["peso"], int) or v["peso"] < 1:
+                raise ValueError(f"O peso d{quem} precisa ser um número inteiro de 1 em diante.")
+            if v["molde"] and v["molde"] != nome_de_recurso(v["molde"]):
+                raise ValueError(f"Molde inválido em {quem}: '{v['molde']}'.")
+            for c in usados:
+                if c not in v["texturas"]:
+                    raise ValueError(f"{quem.capitalize()} não tem imagem para a textura '{slots[c]}'.")
+    for forma in formas:
+        ids = [n.id_do_bloco(forma) for n, _ in blocos]
+        repetidos = sorted({i for i in ids if ids.count(i) > 1})
+        if repetidos:
+            raise ValueError(
+                "Mais de um bloco geraria o mesmo id: " + ", ".join(repetidos)
+                + ". Ajuste o prefixo de algum deles."
+            )
+
+
+def _relativo(caminho, raiz):
+    return caminho.relative_to(raiz).as_posix()
+
+
+def _gravar_json(caminho, dados):
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    with open(caminho, "w", encoding="utf-8") as arq:
+        json.dump(dados, arq, indent=2, ensure_ascii=False)
+        arq.write("\n")
+
+
+def _gerado_por_nos(caminho):
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(dados, dict) and dados.get(MARCA[0]) == MARCA[1]
+
+
+def _variaveis_do_template(caminho):
+    """Variáveis de textura (#all, #tex1...) que um template usa; None se não der para ler."""
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return {
+        cara["texture"].lstrip("#")
+        for el in dados.get("elements", [])
+        for cara in el.get("faces", {}).values()
+        if isinstance(cara.get("texture"), str) and cara["texture"].startswith("#")
+    }
+
+
+# ----- manifesto: o que este projeto gravou, por forma, na última geração -----
+
+
+def _ler_manifesto(caminho):
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    gerados = dados.get("gerados") if isinstance(dados, dict) else None
+    if not isinstance(gerados, dict):
+        return {}
+    return {f: [p for p in lista if isinstance(p, str)] for f, lista in gerados.items() if isinstance(lista, list)}
+
+
+def _antigos(anterior, atual, formas, raiz):
+    """Arquivos que as formas gravadas agora tinham na geração anterior e não têm mais
+    (uma variação removida, um prefixo trocado...). Formas que não foram geradas agora não
+    entram: gerar só a escada nunca mexe no cubo. Texturas nunca entram (podem ser de outro bloco)."""
+    agora = {p for lista in atual.values() for p in lista}
+    antigos = []
+    for forma in formas:
+        for rel in anterior.get(forma.id, []):
+            if rel in agora or rel in antigos:
+                continue
+            if not rel.startswith("assets/") or ".." in rel.split("/"):
+                continue
+            arquivo = raiz / rel
+            if not arquivo.is_file():
+                continue
+            if "/blockstates/" in rel and not _gerado_por_nos(arquivo):
+                continue  # alguém assumiu o blockstate à mão: não é mais nosso
+            antigos.append(rel)
+    return sorted(antigos)
+
+
+def apagar_antigos(raiz, relativos):
+    """Apaga os arquivos de Resultado.antigos e as pastas que ficarem vazias.
+    Só mexe dentro de assets/. Devolve quantos arquivos apagou."""
+    base = (raiz / "assets").resolve()
+    apagados = 0
+    for rel in relativos:
+        arquivo = (raiz / rel).resolve()
+        if base not in arquivo.parents or not arquivo.is_file():
+            continue
+        arquivo.unlink()
+        apagados += 1
+        pasta = arquivo.parent
+        while pasta.name not in ("block", "blockstates", "models") and not any(pasta.iterdir()):
+            pasta.rmdir()
+            pasta = pasta.parent
+    return apagados
+
+
+def escrever_bloco(
+    nome, formas, faces, texturas, projeto, raiz=caminhos.RAIZ, progresso=None,
+    prefixo="", molde="", extras=(), peso=1, variacoes=(),
+):
+    """Grava o bloco principal e os extras que usam o mesmo molde, com as variações de cada um.
+
+    nome, prefixo e molde já devem ser nomes válidos (caminhos.nome_de_recurso). Prefixo vazio =
+    palpite automático (oak_planks -> oak); molde vazio = o nome do bloco principal.
+    texturas = {chave: {"nome", "imagem", "relevo"}} do bloco principal (o relevo vale para todos);
+    é a variação 1 dele, com o peso `peso`. variacoes = as variações 2, 3... do principal.
+    extras = blocos que reaproveitam o molde (ver pack/blocos.py para o formato).
+    projeto = dados do gerador (relevo e PNG em base64); ganha a lista "gerados" (o manifesto).
+    progresso(feitas, total, nome_da_parte) é chamado enquanto os templates são gerados."""
+    resultado = Resultado()
+    usados = texturas_usadas(faces)
+    slots = nomes_dos_slots(usados)
+    molde = molde or nome
+
+    def variacao_base(tex, p):
+        return {"peso": p, "molde": "", "texturas": tex}
+
+    blocos = [
+        (
+            NomesDoBloco(nome, prefixo or prefixo_automatico(nome), molde),
+            [variacao_base(texturas, peso), *variacoes],
+        )
+    ]
+    for extra in extras:
+        nomes_extra = NomesDoBloco(
+            extra["nome"], extra.get("prefixo") or prefixo_automatico(extra["nome"]), molde
+        )
+        blocos.append(
+            (
+                nomes_extra,
+                [variacao_base(extra["texturas"], extra.get("peso", 1)), *extra.get("variacoes", [])],
+            )
+        )
+    _validar(blocos, formas, usados, slots)
+    principal = blocos[0][0]
+
+    for forma in formas:
+        parent = caminhos.caminho_do_modelo(forma.parent, raiz)
+        if not parent.exists():
+            resultado.avisos.append("Parent não encontrado: " + _relativo(parent, raiz))
+
+    # templates: o relevo é do molde, então são gerados uma vez só
+    partes = [(forma, parte) for forma in formas for parte in forma.partes]
+    templates = gerar_templates(faces, texturas, partes, CREDITO, progresso)
+    for forma, parte in partes:
+        destino = caminhos.caminho_do_modelo(principal.template(parte), raiz)
+        _gravar_json(destino, templates[parte.id])
+        resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
+
+    referenciados, texturas_vistas = [], {}
+    pasta_png = caminhos.pasta_texturas(raiz)
+    pasta_png.mkdir(parents=True, exist_ok=True)
+    for nomes, variantes in blocos:
+        extras_do_bloco = f", {len(variantes)} variações" if len(variantes) > 1 else ""
+        resultado.blocos.append(f"{nomes.nome} (prefixo {nomes.prefixo}{extras_do_bloco})")
+
+        for k, v in enumerate(variantes, start=1):
+            molde_v = v["molde"] or nomes.molde
+            nomes_png = nomes_das_texturas(usados, v["texturas"])
+
+            if molde_v != nomes.molde:  # variação com o molde de outro projeto: confere se serve
+                faltando, variaveis_erradas = [], False
+                for forma, parte in partes:
+                    arquivo = caminhos.caminho_do_modelo(nomes.template(parte, molde_v), raiz)
+                    if not arquivo.exists():
+                        faltando.append(_relativo(arquivo, raiz))
+                    else:
+                        variaveis = _variaveis_do_template(arquivo)
+                        variaveis_erradas |= variaveis is not None and variaveis != set(slots.values())
+                if faltando:
+                    resultado.avisos.append(
+                        f"Variação {k} de {nomes.nome}: {len(faltando)} template(s) do molde "
+                        f"'{molde_v}' não encontrado(s), por exemplo {faltando[0]}"
+                    )
+                if variaveis_erradas:
+                    resultado.avisos.append(
+                        f"Variação {k} de {nomes.nome}: o molde '{molde_v}' usa outras variáveis de "
+                        f"textura ({', '.join(sorted(slots.values()))} esperadas)"
+                    )
+
+            for forma, parte in partes:
+                destino = caminhos.caminho_do_modelo(nomes.modelo_do_jogo(forma, parte, k), raiz)
+                _gravar_json(destino, modelo_do_jogo(nomes, parte, slots, nomes_png, molde_v))
+                resultado.adicionar("models do jogo", _relativo(destino, raiz), forma.id)
+
+            if k == 1:
+                for forma in formas:  # model do item (inventário, mão, item no chão)
+                    localizacao = f"{NS_JOGO}:block/{nomes.id_do_bloco(forma)}"
+                    if not forma.item or localizacao in {
+                        nomes.modelo_do_jogo(forma, p) for p in forma.partes
+                    }:
+                        continue  # sem item, ou o model de uma das partes já é o do item
+                    destino = caminhos.caminho_do_modelo(localizacao, raiz)
+                    _gravar_json(destino, modelo_do_jogo(nomes, PARTES[forma.item], slots, nomes_png, molde_v))
+                    resultado.adicionar("models do jogo", _relativo(destino, raiz), forma.id)
+
+            for c in usados:
+                arquivo, imagem = nomes_png[c], v["texturas"][c]["imagem"]
+                assinatura = (imagem.size, imagem.tobytes())
+                visto = texturas_vistas.get(arquivo)
+                if visto is not None and visto[1] == assinatura:
+                    continue  # a mesma imagem já foi gravada (variações que repetem a textura)
+                if visto is not None:
+                    resultado.avisos.append(
+                        f"Duas imagens diferentes usam o nome de textura '{arquivo}' "
+                        f"({visto[0]} e {nomes.nome}); vale a última gravada."
+                    )
+                texturas_vistas[arquivo] = (nomes.nome, assinatura)
+                destino = pasta_png / f"{arquivo}.png"
+                imagem.save(destino)
+                resultado.adicionar("texturas", _relativo(destino, raiz))
+
+        opcoes = opcoes_dos_modelos(nomes, [v["peso"] for v in variantes])
+        for forma in formas:
+            destino = caminhos.caminho_do_blockstate(nomes.id_do_bloco(forma), raiz)
+            if destino.exists() and not _gerado_por_nos(destino):
+                resultado.avisos.append(
+                    f"Blockstate não sobrescrito (não foi gerado por este script): "
+                    f"{_relativo(destino, raiz)}. Apague o arquivo para o script assumir."
+                )
+                continue
+            blockstate = montar_blockstate(forma, opcoes)
+            _gravar_json(destino, blockstate)
+            resultado.adicionar("blockstates", _relativo(destino, raiz), forma.id)
+            referenciados += [m for m in modelos_referenciados(blockstate) if m not in referenciados]
+
+    for localizacao in referenciados:  # o blockstate só funciona se todos os models existirem
+        arquivo = caminhos.caminho_do_modelo(localizacao, raiz)
+        if not arquivo.exists():
+            resultado.avisos.append(f"Blockstate usa um model que não existe: {_relativo(arquivo, raiz)}")
+
+    destino = caminhos.arquivo_do_projeto(nome, raiz)
+    anterior = _ler_manifesto(destino)
+    atual = {f.id: list(resultado.por_forma.get(f.id, [])) for f in formas}
+    resultado.antigos = _antigos(anterior, atual, formas, raiz)
+    _gravar_json(destino, {**projeto, "gerados": {**anterior, **atual}})
+    resultado.adicionar("projeto", _relativo(destino, raiz))
+    return resultado
