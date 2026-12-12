@@ -40,6 +40,29 @@ from ui.ferramentas import (
 from ui.janelas import escolher_faces, janela_blocos
 from ui.visualizador import JanelaVisualizacao
 
+ROTULO_BASE = "Base (relevo do molde)"
+
+
+class VistaDaVariacao:
+    """Faz uma variação com relevo próprio parecer uma textura do editor: textura["relevo"],
+    ["imagem"] e ["nome"] leem e gravam direto na variação. Assim a pintura, o espelhar e o girar
+    funcionam sem saber se estão mexendo na base ou numa variação."""
+
+    def __init__(self, variacao, chave):
+        self.variacao = variacao
+        self.chave = chave
+
+    def __getitem__(self, campo):
+        if campo == "relevo":
+            return self.variacao["relevo"][self.chave]
+        return self.variacao["texturas"][self.chave][campo]
+
+    def __setitem__(self, campo, valor):
+        if campo == "relevo":
+            self.variacao["relevo"][self.chave] = valor
+        else:
+            self.variacao["texturas"][self.chave][campo] = valor
+
 
 class Editor:
     def __init__(self, raiz):
@@ -72,6 +95,11 @@ class Editor:
         # variações 2, 3... do bloco principal (a 1 é a textura que se pinta) e o peso da 1
         self.variacoes_principal = []
         self.peso_principal = 1
+        # o que se pinta: None = a base (o relevo do molde); ("p", i) = variação i+2 do principal
+        # com relevo próprio; ("e", bloco, i) = variação i+2 de um bloco extra com relevo próprio
+        self.alvo_edicao = None
+        self.alvo_rotulo = tk.StringVar(value=ROTULO_BASE)
+        self._rotulos_alvo = None  # para só remontar o menu quando a lista muda
         self.raiz_pack = RAIZ  # onde ficam assets/ e scripts/ (uma pasta acima de scripts/)
         self.esconder = tk.BooleanVar(value=False)
         # quais formas gerar (formas/registro.py); a mesma textura e relevo valem para todas
@@ -154,7 +182,9 @@ class Editor:
         extras = f"  + {len(self.extras)} bloco(s) extra(s)" if self.extras else ""
         n_var = len(self.variacoes_principal) + sum(len(e.get("variacoes", [])) for e in self.extras)
         variacoes = f"  | {n_var} variação(ões)" if n_var else ""
-        self.lbl_nomes.config(text=f"Gera: {ids}{extras}{variacoes}   |   molde: {nomes.molde}")
+        n_proprio = sum(1 for v in self._variacoes() if v.get("relevo"))
+        proprio = f" ({n_proprio} com relevo próprio)" if n_proprio else ""
+        self.lbl_nomes.config(text=f"Gera: {ids}{extras}{variacoes}{proprio}   |   molde: {nomes.molde}")
 
     def _montar_seletor(self):
         seletor = tk.Frame(self.raiz)
@@ -195,6 +225,9 @@ class Editor:
         self.quadro_partes = tk.Frame(linha)
         self.quadro_partes.pack(side="left", padx=(12, 0))
         self._remontar_partes()
+        # só aparece quando alguma variação tem relevo próprio
+        self.quadro_alvo = tk.Frame(linha)
+        self.quadro_alvo.pack(side="left", padx=(12, 0))
 
     def _remontar_partes(self):
         for w in self.quadro_partes.winfo_children():
@@ -345,9 +378,17 @@ class Editor:
             for variante in {tecla, tecla.upper()}:  # minúscula e maiúscula (Caps Lock)
                 self.raiz.bind_all(f"<Key-{variante}>", lambda e, v=valor: trocar(e, v))
 
-    def _skins(self):
+    # ----- variações e o que se está editando -----
+
+    def _variacoes(self):
+        """Todas as variações 2, 3... (do bloco principal e dos extras)."""
+        yield from self.variacoes_principal
+        for extra in self.extras:
+            yield from extra.get("variacoes", [])
+
+    def _todas_as_skins(self):
         """Os dicionários de texturas de todos os outros blocos e variações (os que não são o
-        da pintura). Espelhar, girar e trocar a textura principal valem para todos."""
+        da pintura)."""
         for variacao in self.variacoes_principal:
             yield variacao["texturas"]
         for extra in self.extras:
@@ -355,13 +396,95 @@ class Editor:
             for variacao in extra.get("variacoes", []):
                 yield variacao["texturas"]
 
+    def _skins(self):
+        """As texturas que acompanham o relevo da base: espelhar, girar e trocar a textura
+        principal valem para elas. Variações com relevo próprio têm arte independente e ficam de fora."""
+        for variacao in self.variacoes_principal:
+            if not variacao.get("relevo"):
+                yield variacao["texturas"]
+        for extra in self.extras:
+            yield extra["texturas"]
+            for variacao in extra.get("variacoes", []):
+                if not variacao.get("relevo"):
+                    yield variacao["texturas"]
+
+    def _alvos_de_edicao(self):
+        """[(rótulo, alvo)]: a base e cada variação que tem relevo próprio."""
+        alvos = [(ROTULO_BASE, None)]
+        nome = self._nomes_do_bloco().nome
+        for i, v in enumerate(self.variacoes_principal):
+            if v.get("relevo"):
+                alvos.append((f"{nome} v{i + 2}", ("p", i)))
+        for b, extra in enumerate(self.extras):
+            for i, v in enumerate(extra.get("variacoes", [])):
+                if v.get("relevo"):
+                    alvos.append((f"{extra['nome']} v{i + 2}", ("e", b, i)))
+        return alvos
+
+    def _variacao_em_edicao(self):
+        """A variação que está sendo pintada, ou None (a base, ou um alvo que não existe mais)."""
+        alvo = self.alvo_edicao
+        if alvo is None:
+            return None
+        try:
+            if alvo[0] == "p":
+                variacao = self.variacoes_principal[alvo[1]]
+            else:
+                variacao = self.extras[alvo[1]]["variacoes"][alvo[2]]
+        except (IndexError, KeyError):
+            return None
+        return variacao if variacao.get("relevo") else None
+
+    def _remontar_alvo(self):
+        """Menu "Editando:", que só existe quando alguma variação tem relevo próprio."""
+        if self._variacao_em_edicao() is None:
+            self.alvo_edicao = None
+        alvos = self._alvos_de_edicao()
+        self.alvo_rotulo.set(next((r for r, a in alvos if a == self.alvo_edicao), ROTULO_BASE))
+        rotulos = [r for r, _ in alvos]
+        if rotulos == self._rotulos_alvo:
+            return
+        self._rotulos_alvo = rotulos
+        for w in self.quadro_alvo.winfo_children():
+            w.destroy()
+        if len(alvos) < 2:
+            return
+        tk.Label(self.quadro_alvo, text="Editando:").pack(side="left")
+        tk.OptionMenu(
+            self.quadro_alvo, self.alvo_rotulo, *rotulos, command=self._escolher_alvo
+        ).pack(side="left", padx=2)
+
+    def _escolher_alvo(self, rotulo):
+        self.alvo_edicao = dict(self._alvos_de_edicao()).get(rotulo)
+        self._atualizar()
+
     # ----- acesso à textura atual -----
 
     def _textura_atual(self):
-        return self.texturas[self.faces[self.face_atual.get()]]
+        chave = self.faces[self.face_atual.get()]
+        variacao = self._variacao_em_edicao()
+        if variacao is not None and chave in variacao["relevo"] and chave in variacao["texturas"]:
+            return VistaDaVariacao(variacao, chave)
+        return self.texturas[chave]
 
     def _relevo_atual(self):
         return self._textura_atual()["relevo"]
+
+    def _texturas_da_edicao(self):
+        """As texturas como a prévia deve vê-las: as da base, ou com o relevo e a imagem da
+        variação que está sendo pintada no lugar das da base."""
+        variacao = self._variacao_em_edicao()
+        if variacao is None:
+            return self.texturas
+        texturas = dict(self.texturas)
+        for chave, grade in variacao["relevo"].items():
+            if chave in self.texturas and chave in variacao["texturas"]:
+                texturas[chave] = {
+                    "nome": variacao["texturas"][chave]["nome"],
+                    "relevo": grade,
+                    "imagem": variacao["texturas"][chave]["imagem"],
+                }
+        return texturas
 
     # ----- desfazer -----
 
@@ -434,13 +557,19 @@ class Editor:
         return sombra if algum else None
 
     def _atualizar(self):
+        self._remontar_alvo()
         self._atualizar_dica_dos_nomes()
         self._desenhar_cortes()
         chave = self.faces[self.face_atual.get()]
-        textura = self.texturas[chave]
+        textura = self._textura_atual()
         usada_em = [NOMES_FACE[f] for f in FACES if self.faces[f] == chave]
+        editando = (
+            f"Editando: {self.alvo_rotulo.get()}   |   "
+            if self._variacao_em_edicao() is not None
+            else ""
+        )
         self.lbl_textura.config(
-            text=f"Textura: {textura['nome']}   |   usada em: {', '.join(usada_em)}"
+            text=f"{editando}Textura: {textura['nome']}   |   usada em: {', '.join(usada_em)}"
         )
 
         if self.esconder.get():
@@ -452,9 +581,10 @@ class Editor:
             base = Image.alpha_composite(base, sombra)
 
         camada = Image.new("RGBA", (TAMANHO, TAMANHO), (0, 0, 0, 0))
+        relevo = textura["relevo"]
         for z in range(TAMANHO):
             for x in range(TAMANHO):
-                h = textura["relevo"][z][x]
+                h = relevo[z][x]
                 if h != 0:
                     t = min(abs(h) / RELEVO_MAX, 1)
                     cor = (
@@ -559,10 +689,11 @@ class Editor:
         textura["relevo"], textura["imagem"] = espelhar(
             textura["relevo"], textura["imagem"], horizontal
         )
-        for skin in self._skins():  # as outras texturas acompanham o relevo
-            x = skin.get(self.faces[self.face_atual.get()])
-            if x:
-                x["imagem"] = espelhar_imagem(x["imagem"], horizontal)
+        if self._variacao_em_edicao() is None:  # a variação com relevo próprio não segue a base
+            for skin in self._skins():  # as outras texturas acompanham o relevo
+                x = skin.get(self.faces[self.face_atual.get()])
+                if x:
+                    x["imagem"] = espelhar_imagem(x["imagem"], horizontal)
         self._atualizar()
 
     def _girar(self):
@@ -571,14 +702,15 @@ class Editor:
         textura["relevo"], textura["imagem"] = girar(
             textura["relevo"], textura["imagem"]
         )
-        for skin in self._skins():
-            x = skin.get(self.faces[self.face_atual.get()])
-            if x:
-                x["imagem"] = girar_imagem(x["imagem"])
+        if self._variacao_em_edicao() is None:
+            for skin in self._skins():
+                x = skin.get(self.faces[self.face_atual.get()])
+                if x:
+                    x["imagem"] = girar_imagem(x["imagem"])
         self._atualizar()
 
     def _modelo_da_parte(self, forma, parte):
-        return gerar_modelo(self.faces, self.texturas, parte, forma.parent)
+        return gerar_modelo(self.faces, self._texturas_da_edicao(), parte, forma.parent)
 
     def _andamento(self, feitas, total, nome):
         self.info.config(text=f"Gerando {feitas}/{total}: {nome}...")
@@ -589,7 +721,7 @@ class Editor:
         if not partes:
             messagebox.showwarning("Sem formas", 'Marque pelo menos uma forma em "Gerar".')
             return
-        faces, texturas = self.faces, self.texturas
+        faces, texturas = self.faces, self._texturas_da_edicao()
         modelos = gerar_templates(faces, texturas, partes, progresso=self._andamento)
         self.info.config(text="")
         blocos = []
@@ -605,9 +737,10 @@ class Editor:
     def _obter_modelo_3d(self):
         forma, parte = self._parte_da_previa()
         modelo = self._modelo_da_parte(forma, parte)
+        texturas = self._texturas_da_edicao()
         usados = texturas_usadas(self.faces)
         slots = nomes_dos_slots(usados)
-        imagens = {slots[c]: self.texturas[c]["imagem"] for c in usados}
+        imagens = {slots[c]: texturas[c]["imagem"] for c in usados}
         return modelo, imagens
 
     def _visualizar_3d(self):
@@ -651,9 +784,13 @@ class Editor:
             self.faces[f] = caminho
         for antiga in antigas:  # textura substituída por inteiro: as outras passam para a nova
             if antiga != caminho and antiga not in self.faces.values():
-                for skin in self._skins():
+                for skin in self._todas_as_skins():
                     if antiga in skin and caminho not in skin:
                         skin[caminho] = skin.pop(antiga)
+                for variacao in self._variacoes():  # o relevo próprio acompanha a troca de chave
+                    relevo = variacao.get("relevo")
+                    if relevo and antiga in relevo and caminho not in relevo:
+                        relevo[caminho] = relevo.pop(antiga)
         self._atualizar()
 
     def gerenciar_blocos(self):
@@ -672,6 +809,7 @@ class Editor:
             self.variacoes_principal,
             self.extras,
             usados[0],
+            self.texturas[usados[0]]["relevo"],
         )
         if novo is None:
             return
@@ -697,7 +835,7 @@ class Editor:
         """Tudo que é preciso para reabrir o projeto: texturas (em PNG), relevo e faces."""
         indices = {chave: str(i) for i, chave in enumerate(self.texturas)}
         return {
-            "versao": 4,
+            "versao": 5,
             "nome": self.nome.get().strip() or "bloco",
             "prefixo": self.prefixo.get().strip(),
             "molde": self.molde.get().strip(),
@@ -777,6 +915,7 @@ class Editor:
         self.extras = extras
         self.peso_principal = peso
         self.variacoes_principal = variacoes
+        self.alvo_edicao = None  # volta a pintar a base do projeto importado
         for id_forma, var in self.formas_marcadas.items():
             var.set(id_forma in formas)
         self._trocar_formas()

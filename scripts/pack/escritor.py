@@ -7,6 +7,7 @@ import posixpath
 from dataclasses import dataclass, field
 
 from formas.registro import FORMA_DA_PARTE, PARTES
+from nucleo.minecraft import TAMANHO
 from nucleo.texturas import nomes_das_texturas, nomes_dos_slots, texturas_usadas
 from pack import caminhos
 from pack.blockstate import Opcao, modelos_referenciados, montar_blockstate
@@ -43,8 +44,8 @@ class Resultado:
 
 
 def modelo_do_jogo(nomes, parte, slots, nomes_png, molde=None):
-    """O model que o jogo usa: aponta para o template (do molde do projeto, ou de outro
-    molde, no caso de uma variação) e define as texturas."""
+    """O model que o jogo usa: aponta para o template (do molde do projeto, de outro
+    molde ou da pasta do relevo próprio de uma variação) e define as texturas."""
     return {
         "parent": nomes.template(parte, molde),
         "textures": {slots[c]: PREFIXO_TEXTURA + nomes_png[c] for c in slots},
@@ -65,6 +66,14 @@ def opcoes_dos_modelos(nomes, pesos=(1,)):
     }
 
 
+def _grade_valida(grade):
+    return (
+        isinstance(grade, (list, tuple))
+        and len(grade) == TAMANHO
+        and all(isinstance(linha, (list, tuple)) and len(linha) == TAMANHO for linha in grade)
+    )
+
+
 def _validar(blocos, formas, usados, slots):
     for nomes, variacoes in blocos:
         for texto in (nomes.nome, nomes.prefixo, nomes.molde):
@@ -79,6 +88,19 @@ def _validar(blocos, formas, usados, slots):
             for c in usados:
                 if c not in v["texturas"]:
                     raise ValueError(f"{quem.capitalize()} não tem imagem para a textura '{slots[c]}'.")
+            if v.get("relevo"):
+                if v["molde"]:
+                    raise ValueError(
+                        f"{quem.capitalize()} tem relevo próprio e também um molde de outro projeto "
+                        f"('{v['molde']}'). Escolha um dos dois."
+                    )
+                for c in usados:
+                    if c not in v["relevo"]:
+                        raise ValueError(f"{quem.capitalize()} não tem relevo para a textura '{slots[c]}'.")
+                    if not _grade_valida(v["relevo"][c]):
+                        raise ValueError(
+                            f"O relevo d{quem} precisa ser uma grade {TAMANHO}x{TAMANHO}."
+                        )
     for forma in formas:
         ids = [n.id_do_bloco(forma) for n, _ in blocos]
         repetidos = sorted({i for i in ids if ids.count(i) > 1})
@@ -175,6 +197,12 @@ def apagar_antigos(raiz, relativos):
     return apagados
 
 
+def pasta_do_relevo_proprio(nomes, k):
+    """Pasta (dentro do molde) dos templates de uma variação com relevo próprio:
+    planks/oak_planks_v2. O nome do bloco entra para que blocos extras não se choquem."""
+    return f"{nomes.molde}/{nomes.nome}_v{k}"
+
+
 def escrever_bloco(
     nome, formas, faces, texturas, projeto, raiz=caminhos.RAIZ, progresso=None,
     prefixo="", molde="", extras=(), peso=1, variacoes=(),
@@ -183,8 +211,10 @@ def escrever_bloco(
 
     nome, prefixo e molde já devem ser nomes válidos (caminhos.nome_de_recurso). Prefixo vazio =
     palpite automático (oak_planks -> oak); molde vazio = o nome do bloco principal.
-    texturas = {chave: {"nome", "imagem", "relevo"}} do bloco principal (o relevo vale para todos);
-    é a variação 1 dele, com o peso `peso`. variacoes = as variações 2, 3... do principal.
+    texturas = {chave: {"nome", "imagem", "relevo"}} do bloco principal; é a variação 1 dele,
+    com o peso `peso`. Por padrão o relevo dela vale para todas as variações; uma variação com
+    "relevo" próprio ({chave: grade}) ganha templates só dela (ver pack/blocos.py).
+    variacoes = as variações 2, 3... do principal.
     extras = blocos que reaproveitam o molde (ver pack/blocos.py para o formato).
     projeto = dados do gerador (relevo e PNG em base64); ganha a lista "gerados" (o manifesto).
     progresso(feitas, total, nome_da_parte) é chamado enquanto os templates são gerados."""
@@ -228,6 +258,21 @@ def escrever_bloco(
         _gravar_json(destino, templates[parte.id])
         resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
 
+    # variações com relevo próprio: templates só delas, numa subpasta do molde
+    pastas_proprias = {}  # (nome do bloco, k) -> pasta, ex.: ("oak_planks", 2) -> "planks/oak_planks_v2"
+    for nomes, variantes in blocos:
+        for k, v in enumerate(variantes, start=1):
+            if not v.get("relevo"):
+                continue
+            pasta = pasta_do_relevo_proprio(nomes, k)
+            pastas_proprias[(nomes.nome, k)] = pasta
+            relevos = {c: {"relevo": v["relevo"][c]} for c in usados}
+            modelos = gerar_templates(faces, relevos, partes, CREDITO, progresso)
+            for forma, parte in partes:
+                destino = caminhos.caminho_do_modelo(nomes.template(parte, pasta), raiz)
+                _gravar_json(destino, modelos[parte.id])
+                resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
+
     referenciados, texturas_vistas = [], {}
     pasta_png = caminhos.pasta_texturas(raiz)
     pasta_png.mkdir(parents=True, exist_ok=True)
@@ -236,10 +281,10 @@ def escrever_bloco(
         resultado.blocos.append(f"{nomes.nome} (prefixo {nomes.prefixo}{extras_do_bloco})")
 
         for k, v in enumerate(variantes, start=1):
-            molde_v = v["molde"] or nomes.molde
+            molde_v = pastas_proprias.get((nomes.nome, k)) or v["molde"] or nomes.molde
             nomes_png = nomes_das_texturas(usados, v["texturas"])
 
-            if molde_v != nomes.molde:  # variação com o molde de outro projeto: confere se serve
+            if v["molde"] and v["molde"] != nomes.molde:  # molde de outro projeto: confere se serve
                 faltando, variaveis_erradas = [], False
                 for forma, parte in partes:
                     arquivo = caminhos.caminho_do_modelo(nomes.template(parte, molde_v), raiz)

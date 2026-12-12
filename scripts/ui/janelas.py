@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
 from nucleo.minecraft import FACES, NOMES_FACE
-from pack.blocos import carregar_extras, carregar_variacoes
+from pack.blocos import carregar_extras, carregar_variacoes, dar_relevo_proprio, tirar_relevo_proprio
 from pack.caminhos import nome_de_recurso
 from pack.nomes import prefixo_automatico
 
@@ -41,10 +41,12 @@ def escolher_faces(pai, titulo, marcadas):
     return resultado["valor"]
 
 
-def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
+def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_base):
     """Janela dos blocos que usam o mesmo molde e das variações de cada um. Cada variação é
-    outra textura (e, se quiser, outro molde) que o jogo sorteia, na proporção dos pesos.
-    chave = textura do molde que cada PNG substitui. Devolve (peso do principal, variações do
+    outra textura que o jogo sorteia, na proporção dos pesos. Ela pode usar o relevo do molde
+    (o padrão), os templates de outro molde já gerado, ou ter um relevo (model) só dela.
+    chave = textura do molde que cada PNG substitui. relevo_base = grade de relevo dessa textura
+    (ponto de partida de um relevo próprio). Devolve (peso do principal, variações do
     principal, extras), ou None se cancelar."""
     janela = tk.Toplevel(pai)
     janela.title("Blocos e variações")
@@ -59,11 +61,12 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
     tk.Label(
         janela,
         text="O principal é o que você pinta. Cada variação é uma textura a mais para o mesmo bloco;\n"
-        "o jogo escolhe entre a base e as variações de acordo com o peso.",
+        "o jogo escolhe entre a base e as variações de acordo com o peso.\n"
+        "Com \"Relevo próprio\", a variação ganha um model só dela (você pinta o relevo na janela principal).",
         anchor="w",
         justify="left",
     ).pack(fill="x", padx=12, pady=(10, 2))
-    lista = tk.Listbox(janela, width=62, height=14)
+    lista = tk.Listbox(janela, width=72, height=14)
     lista.pack(padx=12, pady=4)
 
     def redesenhar(selecionar=None):
@@ -79,7 +82,8 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
             for vi, v in enumerate(b["variacoes"]):
                 imagem = next(iter(v["texturas"].values()))["nome"] if v["texturas"] else "?"
                 molde = f"   molde: {v['molde']}" if v["molde"] else ""
-                lista.insert("end", f"      v{vi + 2}: {imagem}   peso {v['peso']}{molde}")
+                proprio = "   [relevo próprio]" if v.get("relevo") else ""
+                lista.insert("end", f"      v{vi + 2}: {imagem}   peso {v['peso']}{molde}{proprio}")
                 linhas.append((bi, vi))
         if selecionar is not None and selecionar < len(linhas):
             lista.selection_set(selecionar)
@@ -140,6 +144,10 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
             avisar("O molde se escolhe numa variação (a base usa o molde deste projeto).")
             return
         linha, bi, vi = escolha
+        if blocos[bi]["variacoes"][vi].get("relevo"):
+            avisar("Esta variação tem relevo próprio, que não combina com o molde de outro projeto. "
+                   "Use \"Relevo próprio\" de novo para desfazer o relevo dela.")
+            return
         texto = simpledialog.askstring(
             "Molde da variação",
             "Molde de outro projeto, já gerado (vazio = o molde deste projeto):",
@@ -149,6 +157,31 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
         if texto is not None:
             blocos[bi]["variacoes"][vi]["molde"] = nome_de_recurso(texto, padrao="") if texto.strip() else ""
             redesenhar(linha)
+
+    def alternar_relevo_proprio():
+        escolha = selecionado()
+        if escolha is None or escolha[2] is None:
+            avisar("Selecione uma variação (v2, v3...). O relevo da base é o do molde, que se pinta "
+                   "na janela principal.")
+            return
+        linha, bi, vi = escolha
+        v = blocos[bi]["variacoes"][vi]
+        if v.get("relevo"):
+            if messagebox.askyesno(
+                "Relevo próprio",
+                "Voltar esta variação para o relevo do molde? O relevo que você pintou nela será perdido.",
+                parent=janela,
+            ):
+                tirar_relevo_proprio(v)
+                redesenhar(linha)
+            return
+        if not dar_relevo_proprio(v, chave, relevo_base):
+            avisar("Esta variação usa o molde de outro projeto. Deixe o molde vazio antes de dar a ela "
+                   "um relevo próprio.")
+            return
+        redesenhar(linha)
+        avisar("Pronto: a variação começa com uma cópia do relevo da base.\n"
+               "Clique em OK e, na janela principal, escolha ela em \"Editando\" para pintar o relevo dela.")
 
     def mudar_prefixo():
         escolha = selecionado()
@@ -200,7 +233,8 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave):
     linha2.pack(fill="x", padx=12, pady=(4, 0))
     tk.Button(linha2, text="Peso...", command=mudar_peso).pack(side="left")
     tk.Button(linha2, text="Molde...", command=mudar_molde).pack(side="left", padx=4)
-    tk.Button(linha2, text="Prefixo...", command=mudar_prefixo).pack(side="left")
+    tk.Button(linha2, text="Relevo próprio", command=alternar_relevo_proprio).pack(side="left")
+    tk.Button(linha2, text="Prefixo...", command=mudar_prefixo).pack(side="left", padx=4)
     botoes = tk.Frame(janela)
     botoes.pack(fill="x", padx=12, pady=(8, 10))
     tk.Button(botoes, text="Cancelar", command=janela.destroy).pack(side="right")

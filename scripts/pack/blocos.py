@@ -5,6 +5,9 @@ Formato (em memória e, com as imagens em base64, no arquivo do projeto):
   variação = {"peso": 1, "molde": "", "texturas": {chave: {"nome": "oak_planks_b", "imagem": <PIL>}}}
              peso = chance relativa de o jogo escolher esta variação
              molde = vazio usa os templates do próprio projeto; ou o nome de outro molde já gerado
+             relevo = (opcional) {chave: grade 16x16}: a variação tem o relevo, e portanto o model,
+                      só dela. O escritor gera templates próprios para ela. Não se combina com
+                      "molde" (uma variação usa os templates de outro projeto OU tem relevo próprio).
 
   bloco extra = {"nome": "spruce_planks", "prefixo": "", "peso": 1, "texturas": {...},
                  "variacoes": [variação, ...]}
@@ -77,6 +80,28 @@ def carregar_variacoes(caminhos_png, chave):
     return novas, problemas
 
 
+# ----- relevo próprio da variação -----
+
+
+def copiar_relevo(relevo):
+    """Cópia de {chave: grade}; as grades são listas de listas e são editadas no lugar."""
+    return {k: [linha[:] for linha in grade] for k, grade in relevo.items()}
+
+
+def dar_relevo_proprio(variacao, chave, grade_base):
+    """A variação passa a ter relevo próprio, começando como cópia do relevo da base.
+    Devolve False (sem mexer) se ela já usa o molde de outro projeto, que não combina com isso."""
+    if variacao.get("molde"):
+        return False
+    variacao["relevo"] = {chave: [linha[:] for linha in grade_base]}
+    return True
+
+
+def tirar_relevo_proprio(variacao):
+    """A variação volta a usar o relevo (os templates) do molde do projeto."""
+    variacao.pop("relevo", None)
+
+
 # ----- cópias (o desfazer guarda o estado inteiro, e as imagens são editáveis) -----
 
 
@@ -85,11 +110,14 @@ def copiar_skin(texturas):
 
 
 def copiar_variacao(variacao):
-    return {
+    copia = {
         "peso": variacao.get("peso", 1),
         "molde": variacao.get("molde", ""),
         "texturas": copiar_skin(variacao["texturas"]),
     }
+    if variacao.get("relevo"):
+        copia["relevo"] = copiar_relevo(variacao["relevo"])
+    return copia
 
 
 def copiar_extra(extra):
@@ -120,19 +148,27 @@ def _skin_de_json(dados, mapa):
 
 
 def variacao_para_json(variacao, indices):
-    return {
+    dados = {
         "peso": variacao.get("peso", 1),
         "molde": variacao.get("molde", ""),
         "texturas": _skin_para_json(variacao["texturas"], indices),
     }
+    if variacao.get("relevo"):
+        dados["relevo"] = {indices[k]: grade for k, grade in variacao["relevo"].items() if k in indices}
+    return dados
 
 
 def variacao_de_json(dados, mapa):
-    return {
+    variacao = {
         "peso": int(dados.get("peso", 1)),
         "molde": dados.get("molde", ""),
         "texturas": _skin_de_json(dados["texturas"], mapa),
     }
+    if dados.get("relevo"):
+        variacao["relevo"] = {
+            mapa[k]: [[float(v) for v in linha] for linha in grade] for k, grade in dados["relevo"].items()
+        }
+    return variacao
 
 
 def extra_para_json(extra, indices):
