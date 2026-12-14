@@ -86,13 +86,14 @@ def testar_planks(cubo, slab, escada):
         if r.avisos:
             erros.append(f"planks: avisos inesperados {r.avisos}")
 
-        # templates uma vez só, na pasta do molde
+        # templates uma vez só, na pasta v1 do molde
         pasta = raiz / "assets/model_templates/models/block"
         if (
-            len(list((pasta / "planks").rglob("*.json"))) != 27
+            len(list((pasta / "planks/v1").rglob("*.json"))) != 27
+            or len(list((pasta / "planks").rglob("*.json"))) != 27
             or (pasta / "oak_planks").exists()
         ):
-            erros.append("planks: os 27 templates deveriam estar só em planks/")
+            erros.append("planks: os 27 templates deveriam estar só em planks/v1/")
 
         # ids no padrão do jogo: oak_slab, e não oak_planks_slab
         modelos = raiz / "assets/minecraft/models/block"
@@ -119,7 +120,7 @@ def testar_planks(cubo, slab, escada):
         ):
             erros.append("planks: gerou um nome com _planks_slab")
         esperado = {
-            "parent": "model_templates:block/planks/slab_bot",
+            "parent": "model_templates:block/planks/v1/slab_bot",
             "textures": {"all": "minecraft:block/spruce_planks"},
             "credit": CREDITO,
         }
@@ -242,9 +243,9 @@ def testar_variacoes(cubo, slab):
                 erros.append(f"variações: faltou {png}.png")
 
         parents = {
-            "oak_v2_slab": "model_templates:block/planks/slab_bot",
-            "oak_v3_slab": "model_templates:block/planks_b/slab_bot",  # molde de outro projeto
-            "oak_planks_v3": "model_templates:block/planks_b/block",
+            "oak_v2_slab": "model_templates:block/planks/v1/slab_bot",
+            "oak_v3_slab": "model_templates:block/planks_b/v1/slab_bot",  # molde de outro projeto
+            "oak_planks_v3": "model_templates:block/planks_b/v1/block",
         }
         for modelo, parent in parents.items():
             m = ler(raiz, f"assets/minecraft/models/block/{modelo}.json")
@@ -470,11 +471,11 @@ def main():
         if not andamento or andamento[-1] != (27, 27):
             erros.append(f"progresso: {andamento[-1:] or 'nenhum'}")
         for e in (
-            "assets/model_templates/models/block/cobblestone/block.json",
-            "assets/model_templates/models/block/cobblestone/slab_bot.json",
-            "assets/model_templates/models/block/cobblestone/slab_top.json",
-            "assets/model_templates/models/block/cobblestone/stairs/east.json",
-            "assets/model_templates/models/block/cobblestone/stairs/top_inner_sw.json",
+            "assets/model_templates/models/block/cobblestone/v1/block.json",
+            "assets/model_templates/models/block/cobblestone/v1/slab_bot.json",
+            "assets/model_templates/models/block/cobblestone/v1/slab_top.json",
+            "assets/model_templates/models/block/cobblestone/v1/stairs/east.json",
+            "assets/model_templates/models/block/cobblestone/v1/stairs/top_inner_sw.json",
             "assets/minecraft/models/block/cobblestone.json",
             "assets/minecraft/models/block/cobblestone_slab.json",
             "assets/minecraft/models/block/cobblestone_slab_top.json",
@@ -504,7 +505,7 @@ def main():
             "cobblestone_stairs/top_outer_ne": "stairs/top_outer_ne",
         }.items():
             esperado = {
-                "parent": f"model_templates:block/cobblestone/{template}",
+                "parent": f"model_templates:block/cobblestone/v1/{template}",
                 "textures": {"all": "minecraft:block/cobblestone"},
                 "credit": CREDITO,
             }
@@ -517,7 +518,7 @@ def main():
             ("slab_bot", "model_templates:block/_bases/slab"),
             ("stairs/east", "model_templates:block/_bases/stairs"),
         ):
-            m = ler(raiz, f"assets/model_templates/models/block/cobblestone/{rel}.json")
+            m = ler(raiz, f"assets/model_templates/models/block/cobblestone/v1/{rel}.json")
             if m["parent"] != parent or "textures" in m or "gerador_dados" in m:
                 erros.append(
                     f"template {rel}: parent/textures/gerador_dados inesperados"
@@ -581,7 +582,7 @@ def main():
             "tex1": "minecraft:block/mossy_stone",
         }:
             erros.append(f"texturas do misto: {jogo['textures']}")
-        template = ler(raiz, "assets/model_templates/models/block/misto/block.json")
+        template = ler(raiz, "assets/model_templates/models/block/misto/v1/block.json")
         if {
             c["texture"] for e in template["elements"] for c in e["faces"].values()
         } != {"#all", "#tex1"}:

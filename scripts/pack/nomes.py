@@ -4,6 +4,9 @@ Três nomes mandam em tudo:
   nome     o bloco em si (oak_planks): model do cubo e nome da textura
   prefixo  o que vem antes de _slab, _stairs, _wall... (oak -> oak_slab, oak_stairs)
   molde    a pasta dos templates (planks): vários blocos podem usar o mesmo molde
+
+Dentro da pasta do molde há uma subpasta por versão do model: v1 (a base), v2, v3...
+A variação 2 de todos os blocos do molde usa o mesmo v2, e assim por diante.
 """
 
 from dataclasses import dataclass
@@ -27,6 +30,30 @@ def prefixo_automatico(nome):
     return nome
 
 
+SUFIXOS_DE_FACE = ("_top", "_side", "_end", "_bottom")
+
+
+def nome_do_bloco_do_png(arquivo):
+    """Nome do bloco a partir do nome do PNG, sem o sufixo de face: oak_log_top -> oak_log."""
+    for sufixo in SUFIXOS_DE_FACE:
+        if arquivo.endswith(sufixo) and len(arquivo) > len(sufixo):
+            return arquivo[: -len(sufixo)]
+    return arquivo
+
+
+# o final do nome do bloco que dá o molde (oak_planks -> planks, oak_log -> log)
+_FINAIS_DO_MOLDE = ("planks", "bricks", "tiles", "block", "log", "wood", "stem", "hyphae")
+
+
+def molde_sugerido(nome):
+    """Palpite do molde para o nome do bloco, ou "" se não houver: oak_planks -> planks,
+    stripped_oak_log -> stripped_log. É só uma sugestão: o molde vazio continua valendo o nome."""
+    for final in _FINAIS_DO_MOLDE:
+        if nome.endswith("_" + final):
+            return ("stripped_" if nome.startswith("stripped_") else "") + final
+    return ""
+
+
 @dataclass(frozen=True)
 class NomesDoBloco:
     nome: str
@@ -47,6 +74,8 @@ class NomesDoBloco:
         base = self.base(forma) + ("" if variacao == 1 else f"_v{variacao}")
         return f"{NS_JOGO}:block/{base}{parte.sufixo}"
 
-    def template(self, parte, molde=None):
-        """Template da parte. Uma variação pode usar o molde de outro projeto."""
-        return f"{NS_TEMPLATES}:block/{molde or self.molde}/{parte.arquivo}"
+    def template(self, parte, molde=None, versao=1):
+        """Template da parte: <molde>/v<versao>/<arquivo>. A versão 1 é a base do molde; uma
+        variação com model próprio usa a versão do número dela (v2, v3...). Uma variação também
+        pode usar o molde de outro projeto, e então vale a v1 dele."""
+        return f"{NS_TEMPLATES}:block/{molde or self.molde}/v{versao}/{parte.arquivo}"

@@ -7,6 +7,7 @@ import posixpath
 from dataclasses import dataclass, field
 
 from formas.registro import FORMA_DA_PARTE, PARTES
+from nucleo.imagens import n_quadros, quadros_do_mcmeta, tamanho_valido
 from nucleo.minecraft import TAMANHO
 from nucleo.texturas import nomes_das_texturas, nomes_dos_slots, texturas_usadas
 from pack import caminhos
@@ -24,6 +25,7 @@ class Resultado:
     blocos: list = field(default_factory=list)  # "oak_planks (prefixo oak, 2 variações)"
     avisos: list = field(default_factory=list)
     antigos: list = field(default_factory=list)  # gerados antes por este projeto, fora dele agora
+    elementos: dict = field(default_factory=dict)  # nome da parte -> quantos elementos o template tem
 
     def adicionar(self, categoria, caminho, forma=None):
         self.arquivos.append(caminho)
@@ -38,16 +40,26 @@ class Resultado:
                 linhas.append(f"  {categoria}: {caminhos_[0]}")
             else:
                 linhas.append(f"  {len(caminhos_)} {categoria}  ({posixpath.commonpath(caminhos_)}/)")
+        if self.elementos:
+            contagens = self.elementos
+            if len(contagens) <= 4:
+                linhas.append("Elementos: " + ", ".join(f"{q} em {n}" for n, q in contagens.items()))
+            else:
+                maior = max(contagens, key=contagens.get)
+                linhas.append(
+                    f"Elementos: {sum(contagens.values())} em {len(contagens)} templates "
+                    f"(de {min(contagens.values())} a {contagens[maior]}, o maior é {maior})"
+                )
         if self.blocos:
             linhas.append("Blocos: " + ", ".join(self.blocos))
         return "\n".join(linhas)
 
 
-def modelo_do_jogo(nomes, parte, slots, nomes_png, molde=None):
-    """O model que o jogo usa: aponta para o template (do molde do projeto, de outro
-    molde ou da pasta do relevo próprio de uma variação) e define as texturas."""
+def modelo_do_jogo(nomes, parte, slots, nomes_png, molde=None, versao=1):
+    """O model que o jogo usa: aponta para o template (<molde>/v<versao>/..., do molde do
+    projeto ou de outro molde) e define as texturas."""
     return {
-        "parent": nomes.template(parte, molde),
+        "parent": nomes.template(parte, molde, versao),
         "textures": {slots[c]: PREFIXO_TEXTURA + nomes_png[c] for c in slots},
         "credit": CREDITO,
     }
@@ -75,12 +87,19 @@ def _grade_valida(grade):
 
 
 def _validar(blocos, formas, usados, slots):
-    for nomes, variacoes in blocos:
+    principal = blocos[0][0].nome
+    for bi, (nomes, variacoes) in enumerate(blocos):
         for texto in (nomes.nome, nomes.prefixo, nomes.molde):
             if texto != nome_de_recurso(texto):
                 raise ValueError(f"Nome inválido para o Minecraft: '{texto}'.")
         for k, v in enumerate(variacoes, start=1):
             quem = f"o bloco '{nomes.nome}'" if k == 1 else f"a variação {k} do bloco '{nomes.nome}'"
+            if v.get("relevo") and bi > 0:
+                raise ValueError(
+                    f"{quem.capitalize()} tem relevo próprio, mas o relevo de uma variação pertence ao "
+                    f"molde e todos os blocos dele o usam. Defina-o na variação {k} do bloco "
+                    f"principal ('{principal}')."
+                )
             if not isinstance(v["peso"], int) or v["peso"] < 1:
                 raise ValueError(f"O peso d{quem} precisa ser um número inteiro de 1 em diante.")
             if v["molde"] and v["molde"] != nome_de_recurso(v["molde"]):
@@ -88,6 +107,13 @@ def _validar(blocos, formas, usados, slots):
             for c in usados:
                 if c not in v["texturas"]:
                     raise ValueError(f"{quem.capitalize()} não tem imagem para a textura '{slots[c]}'.")
+                imagem = v["texturas"][c]["imagem"]
+                if not tamanho_valido(imagem):
+                    raise ValueError(
+                        f"A textura '{v['texturas'][c]['nome']}' d{quem} tem {imagem.width}x{imagem.height}: "
+                        f"precisa ser {TAMANHO}x{TAMANHO} ou uma pilha de quadros ({TAMANHO} de largura, "
+                        f"altura múltipla de {TAMANHO})."
+                    )
             if v.get("relevo"):
                 if v["molde"]:
                     raise ValueError(
@@ -101,6 +127,16 @@ def _validar(blocos, formas, usados, slots):
                         raise ValueError(
                             f"O relevo d{quem} precisa ser uma grade {TAMANHO}x{TAMANHO}."
                         )
+    for nomes, _ in blocos:  # formas diferentes não podem gravar o mesmo bloco (cubo e pilar: oak_log)
+        por_id = {}
+        for forma in formas:
+            por_id.setdefault(nomes.id_do_bloco(forma), []).append(forma.nome)
+        for id_do_bloco, quais in por_id.items():
+            if len(quais) > 1:
+                raise ValueError(
+                    f"As formas {' e '.join(quais)} gerariam o mesmo bloco ({id_do_bloco}). "
+                    "Marque só uma delas: o pilar substitui o cubo."
+                )
     for forma in formas:
         ids = [n.id_do_bloco(forma) for n, _ in blocos]
         repetidos = sorted({i for i in ids if ids.count(i) > 1})
@@ -197,12 +233,6 @@ def apagar_antigos(raiz, relativos):
     return apagados
 
 
-def pasta_do_relevo_proprio(nomes, k):
-    """Pasta (dentro do molde) dos templates de uma variação com relevo próprio:
-    planks/oak_planks_v2. O nome do bloco entra para que blocos extras não se choquem."""
-    return f"{nomes.molde}/{nomes.nome}_v{k}"
-
-
 def escrever_bloco(
     nome, formas, faces, texturas, projeto, raiz=caminhos.RAIZ, progresso=None,
     prefixo="", molde="", extras=(), peso=1, variacoes=(),
@@ -212,8 +242,10 @@ def escrever_bloco(
     nome, prefixo e molde já devem ser nomes válidos (caminhos.nome_de_recurso). Prefixo vazio =
     palpite automático (oak_planks -> oak); molde vazio = o nome do bloco principal.
     texturas = {chave: {"nome", "imagem", "relevo"}} do bloco principal; é a variação 1 dele,
-    com o peso `peso`. Por padrão o relevo dela vale para todas as variações; uma variação com
-    "relevo" próprio ({chave: grade}) ganha templates só dela (ver pack/blocos.py).
+    com o peso `peso`. Os templates ficam em <molde>/v1 (a base). Uma variação 2, 3... do
+    principal com "relevo" próprio ({chave: grade}) ganha o model <molde>/v2, v3...; todos os
+    blocos do molde (extras inclusive) usam esse model na variação de mesmo número, e as
+    demais variações usam o v1 (ver pack/blocos.py).
     variacoes = as variações 2, 3... do principal.
     extras = blocos que reaproveitam o molde (ver pack/blocos.py para o formato).
     projeto = dados do gerador (relevo e PNG em base64); ganha a lista "gerados" (o manifesto).
@@ -254,24 +286,25 @@ def escrever_bloco(
     partes = [(forma, parte) for forma in formas for parte in forma.partes]
     templates = gerar_templates(faces, texturas, partes, CREDITO, progresso)
     for forma, parte in partes:
+        resultado.elementos[parte.nome] = len(templates[parte.id]["elements"])
         destino = caminhos.caminho_do_modelo(principal.template(parte), raiz)
         _gravar_json(destino, templates[parte.id])
         resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
 
-    # variações com relevo próprio: templates só delas, numa subpasta do molde
-    pastas_proprias = {}  # (nome do bloco, k) -> pasta, ex.: ("oak_planks", 2) -> "planks/oak_planks_v2"
-    for nomes, variantes in blocos:
-        for k, v in enumerate(variantes, start=1):
-            if not v.get("relevo"):
-                continue
-            pasta = pasta_do_relevo_proprio(nomes, k)
-            pastas_proprias[(nomes.nome, k)] = pasta
-            relevos = {c: {"relevo": v["relevo"][c]} for c in usados}
-            modelos = gerar_templates(faces, relevos, partes, CREDITO, progresso)
-            for forma, parte in partes:
-                destino = caminhos.caminho_do_modelo(nomes.template(parte, pasta), raiz)
-                _gravar_json(destino, modelos[parte.id])
-                resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
+    # variações com relevo próprio (só as do principal): um model por número de variação, em
+    # <molde>/v2, v3..., que todos os blocos do molde usam nessa variação
+    versoes_proprias = set()
+    for k, v in enumerate(blocos[0][1], start=1):
+        if not v.get("relevo"):
+            continue
+        versoes_proprias.add(k)
+        relevos = {c: {"relevo": v["relevo"][c]} for c in usados}
+        modelos = gerar_templates(faces, relevos, partes, CREDITO, progresso)
+        for forma, parte in partes:
+            resultado.elementos[f"{parte.nome} v{k}"] = len(modelos[parte.id]["elements"])
+            destino = caminhos.caminho_do_modelo(principal.template(parte, versao=k), raiz)
+            _gravar_json(destino, modelos[parte.id])
+            resultado.adicionar("templates", _relativo(destino, raiz), forma.id)
 
     referenciados, texturas_vistas = [], {}
     pasta_png = caminhos.pasta_texturas(raiz)
@@ -281,7 +314,10 @@ def escrever_bloco(
         resultado.blocos.append(f"{nomes.nome} (prefixo {nomes.prefixo}{extras_do_bloco})")
 
         for k, v in enumerate(variantes, start=1):
-            molde_v = pastas_proprias.get((nomes.nome, k)) or v["molde"] or nomes.molde
+            if v["molde"]:  # molde de outro projeto: sempre a v1 dele
+                molde_v, versao_v = v["molde"], 1
+            else:  # o model v<k> do molde, se o principal deu relevo próprio à variação k; senão a base
+                molde_v, versao_v = nomes.molde, (k if k in versoes_proprias else 1)
             nomes_png = nomes_das_texturas(usados, v["texturas"])
 
             if v["molde"] and v["molde"] != nomes.molde:  # molde de outro projeto: confere se serve
@@ -306,7 +342,7 @@ def escrever_bloco(
 
             for forma, parte in partes:
                 destino = caminhos.caminho_do_modelo(nomes.modelo_do_jogo(forma, parte, k), raiz)
-                _gravar_json(destino, modelo_do_jogo(nomes, parte, slots, nomes_png, molde_v))
+                _gravar_json(destino, modelo_do_jogo(nomes, parte, slots, nomes_png, molde_v, versao_v))
                 resultado.adicionar("models do jogo", _relativo(destino, raiz), forma.id)
 
             if k == 1:
@@ -317,12 +353,13 @@ def escrever_bloco(
                     }:
                         continue  # sem item, ou o model de uma das partes já é o do item
                     destino = caminhos.caminho_do_modelo(localizacao, raiz)
-                    _gravar_json(destino, modelo_do_jogo(nomes, PARTES[forma.item], slots, nomes_png, molde_v))
+                    _gravar_json(destino, modelo_do_jogo(nomes, PARTES[forma.item], slots, nomes_png, molde_v, versao_v))
                     resultado.adicionar("models do jogo", _relativo(destino, raiz), forma.id)
 
             for c in usados:
                 arquivo, imagem = nomes_png[c], v["texturas"][c]["imagem"]
-                assinatura = (imagem.size, imagem.tobytes())
+                mcmeta = v["texturas"][c].get("mcmeta")
+                assinatura = (imagem.size, imagem.tobytes(), json.dumps(mcmeta, sort_keys=True))
                 visto = texturas_vistas.get(arquivo)
                 if visto is not None and visto[1] == assinatura:
                     continue  # a mesma imagem já foi gravada (variações que repetem a textura)
@@ -335,6 +372,22 @@ def escrever_bloco(
                 destino = pasta_png / f"{arquivo}.png"
                 imagem.save(destino)
                 resultado.adicionar("texturas", _relativo(destino, raiz))
+                animacao = destino.with_name(destino.name + ".mcmeta")
+                if mcmeta is not None:  # textura animada: o .mcmeta vai ao lado do PNG
+                    _gravar_json(animacao, mcmeta)
+                    resultado.adicionar("texturas", _relativo(animacao, raiz))
+                    fora = sorted(q for q in quadros_do_mcmeta(mcmeta) if q >= n_quadros(imagem))
+                    if fora:
+                        resultado.avisos.append(
+                            f"{arquivo}.png.mcmeta usa o quadro {fora[0]}, mas a textura tem só {n_quadros(imagem)} quadro(s)"
+                        )
+                elif n_quadros(imagem) > 1:
+                    resultado.avisos.append(
+                        f"{arquivo}.png tem {n_quadros(imagem)} quadros e nenhum .mcmeta: o jogo vai animar com as "
+                        "configurações padrão. Coloque o .mcmeta ao lado do PNG de origem para ele ir junto."
+                    )
+                elif animacao.exists():  # a textura deixou de ser animada: o .mcmeta velho atrapalharia
+                    resultado.avisos.append(f"{_relativo(animacao, raiz)} sobrou de uma versão animada; apague-o se não for mais usado")
 
         opcoes = opcoes_dos_modelos(nomes, [v["peso"] for v in variantes])
         for forma in formas:

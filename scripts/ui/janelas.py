@@ -3,7 +3,7 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
-from nucleo.minecraft import FACES, NOMES_FACE
+from nucleo.minecraft import FACES, LADOS, NOMES_FACE
 from pack.blocos import carregar_extras, carregar_variacoes, dar_relevo_proprio, tirar_relevo_proprio
 from pack.caminhos import nome_de_recurso
 from pack.nomes import prefixo_automatico
@@ -28,25 +28,35 @@ def escolher_faces(pai, titulo, marcadas):
         resultado["valor"] = [f for f in FACES if variaveis[f].get()]
         janela.destroy()
 
-    def marcar_todas():
-        for var in variaveis.values():
-            var.set(True)
+    def marcar(faces):
+        for f, var in variaveis.items():
+            var.set(f in faces)
+
+    atalhos = tk.Frame(janela)
+    atalhos.pack(fill="x", padx=12)
+    for texto, faces in (
+        ("Todas", FACES),
+        ("Lados", LADOS),
+        ("Cima e baixo", ("up", "down")),
+    ):
+        tk.Button(atalhos, text=texto, command=lambda f=faces: marcar(f)).pack(side="left", padx=(0, 4))
 
     botoes = tk.Frame(janela)
-    botoes.pack(fill="x", padx=12, pady=(0, 10))
-    tk.Button(botoes, text="Todas", command=marcar_todas).pack(side="left")
+    botoes.pack(fill="x", padx=12, pady=(8, 10))
     tk.Button(botoes, text="Cancelar", command=janela.destroy).pack(side="right")
     tk.Button(botoes, text="OK", command=confirmar).pack(side="right", padx=4)
     pai.wait_window(janela)
     return resultado["valor"]
 
 
-def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_base):
+def janela_blocos(pai, nome_principal, peso, variacoes, extras, chaves, relevos_base):
     """Janela dos blocos que usam o mesmo molde e das variações de cada um. Cada variação é
     outra textura que o jogo sorteia, na proporção dos pesos. Ela pode usar o relevo do molde
-    (o padrão), os templates de outro molde já gerado, ou ter um relevo (model) só dela.
-    chave = textura do molde que cada PNG substitui. relevo_base = grade de relevo dessa textura
-    (ponto de partida de um relevo próprio). Devolve (peso do principal, variações do
+    (o padrão, v1), os templates de outro molde já gerado, ou um model próprio (v2, v3...), que
+    pertence ao molde: a variação de mesmo número de todos os blocos usa o mesmo.
+    chaves = textura do molde que cada PNG substitui: (lado,) ou, no pilar, (lado, ponta); com duas,
+    cada bloco ou variação é um par de PNGs (oak_log.png + oak_log_top.png). relevos_base =
+    {chave: grade de relevo} dessas texturas (ponto de partida de um relevo próprio). Devolve (peso do principal, variações do
     principal, extras), ou None se cancelar."""
     janela = tk.Toplevel(pai)
     janela.title("Blocos e variações")
@@ -56,13 +66,17 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
                "variacoes": [dict(v) for v in variacoes]}]
     for e in extras:
         blocos.append(dict(e, peso=e.get("peso", 1), variacoes=[dict(v) for v in e.get("variacoes", [])]))
+    _dica_dos_arquivos = (
+        "Escolha os PNGs de lado e de ponta (nome.png e nome_top.png)" if len(chaves) == 2 else "Escolha os PNGs"
+    )
     linhas = []  # (índice do bloco, índice da variação ou None = a base) de cada linha da lista
 
     tk.Label(
         janela,
         text="O principal é o que você pinta. Cada variação é uma textura a mais para o mesmo bloco;\n"
         "o jogo escolhe entre a base e as variações de acordo com o peso.\n"
-        "Com \"Relevo próprio\", a variação ganha um model só dela (você pinta o relevo na janela principal).",
+        "Com \"Relevo próprio\" numa variação do bloco principal, o molde ganha um model v2, v3... só dela\n"
+        "(você pinta o relevo na janela principal). Os outros blocos usam esse mesmo model na variação de mesmo número.",
         anchor="w",
         justify="left",
     ).pack(fill="x", padx=12, pady=(10, 2))
@@ -82,7 +96,12 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
             for vi, v in enumerate(b["variacoes"]):
                 imagem = next(iter(v["texturas"].values()))["nome"] if v["texturas"] else "?"
                 molde = f"   molde: {v['molde']}" if v["molde"] else ""
-                proprio = "   [relevo próprio]" if v.get("relevo") else ""
+                if v.get("relevo"):
+                    proprio = f"   [relevo próprio: v{vi + 2}]"
+                elif bi > 0 and not v["molde"] and vi < len(blocos[0]["variacoes"]) and blocos[0]["variacoes"][vi].get("relevo"):
+                    proprio = f"   [usa o model v{vi + 2} do molde]"
+                else:
+                    proprio = ""
                 lista.insert("end", f"      v{vi + 2}: {imagem}   peso {v['peso']}{molde}{proprio}")
                 linhas.append((bi, vi))
         if selecionar is not None and selecionar < len(linhas):
@@ -97,9 +116,9 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
 
     def adicionar_blocos():
         arquivos = filedialog.askopenfilenames(
-            parent=janela, filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
+            parent=janela, title=_dica_dos_arquivos, filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
         )
-        novos, problemas = carregar_extras(arquivos, chave, [b["nome"] for b in blocos])
+        novos, problemas = carregar_extras(arquivos, chaves, [b["nome"] for b in blocos])
         blocos.extend(novos)
         if problemas:
             messagebox.showwarning("Alguns arquivos não entraram", "\n".join(problemas), parent=janela)
@@ -112,9 +131,9 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
             return
         linha, bi, _ = escolha
         arquivos = filedialog.askopenfilenames(
-            parent=janela, filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
+            parent=janela, title=_dica_dos_arquivos, filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
         )
-        novas, problemas = carregar_variacoes(arquivos, chave)
+        novas, problemas = carregar_variacoes(arquivos, chaves)
         blocos[bi]["variacoes"].extend(novas)
         if problemas:
             messagebox.showwarning("Alguns arquivos não entraram", "\n".join(problemas), parent=janela)
@@ -165,6 +184,11 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
                    "na janela principal.")
             return
         linha, bi, vi = escolha
+        if bi != 0:
+            avisar(f"O model v{vi + 2} pertence ao molde, e não a este bloco: dê o relevo próprio à "
+                   f"variação v{vi + 2} do bloco principal ({blocos[0]['nome']}) e este bloco passa a "
+                   "usá-lo também.")
+            return
         v = blocos[bi]["variacoes"][vi]
         if v.get("relevo"):
             if messagebox.askyesno(
@@ -175,13 +199,13 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
                 tirar_relevo_proprio(v)
                 redesenhar(linha)
             return
-        if not dar_relevo_proprio(v, chave, relevo_base):
+        if not dar_relevo_proprio(v, relevos_base):
             avisar("Esta variação usa o molde de outro projeto. Deixe o molde vazio antes de dar a ela "
                    "um relevo próprio.")
             return
         redesenhar(linha)
-        avisar("Pronto: a variação começa com uma cópia do relevo da base.\n"
-               "Clique em OK e, na janela principal, escolha ela em \"Editando\" para pintar o relevo dela.")
+        avisar(f"Pronto: o molde ganha o model v{vi + 2}, que começa como cópia do relevo da base.\n"
+               "Clique em OK e, na janela principal, escolha a variação em \"Editando\" para pintar o relevo dela.")
 
     def mudar_prefixo():
         escolha = selecionado()
@@ -242,3 +266,53 @@ def janela_blocos(pai, nome_principal, peso, variacoes, extras, chave, relevo_ba
     redesenhar()
     pai.wait_window(janela)
     return resultado["valor"]
+
+
+def janela_regerar(pai, projetos):
+    """Janela para escolher quais projetos de scripts/models gerar de novo. `projetos` é a lista de
+    projeto.arquivo.listar_projetos. Devolve os caminhos escolhidos, ou None se cancelar."""
+    janela = tk.Toplevel(pai)
+    janela.title("Regerar projetos")
+    janela.transient(pai)
+    tk.Label(
+        janela,
+        text="Gera de novo os arquivos dos projetos escolhidos (templates, models e blockstates),\n"
+        "com o motor de agora. Útil depois de mudar o motor ou os nomes das pastas.",
+        anchor="w",
+        justify="left",
+    ).pack(fill="x", padx=12, pady=(10, 4))
+    lista = tk.Listbox(janela, selectmode="extended", width=64, height=min(max(len(projetos), 4), 16), exportselection=False)
+    lista.pack(padx=12, pady=4)
+    for p in projetos:
+        lista.insert("end", f"{p['nome']}   [molde: {p['molde']}]   {', '.join(p['formas'])}")
+    lista.selection_set(0, "end")
+
+    moldes = sorted({p["molde"] for p in projetos})
+    escolha = tk.StringVar(value="Escolher por molde...")
+
+    def selecionar_molde(molde):
+        lista.selection_clear(0, "end")
+        for i, p in enumerate(projetos):
+            if p["molde"] == molde:
+                lista.selection_set(i)
+        escolha.set("Escolher por molde...")
+
+    linha = tk.Frame(janela)
+    linha.pack(fill="x", padx=12)
+    tk.Button(linha, text="Todos", command=lambda: lista.selection_set(0, "end")).pack(side="left")
+    tk.Button(linha, text="Nenhum", command=lambda: lista.selection_clear(0, "end")).pack(side="left", padx=4)
+    if moldes:
+        tk.OptionMenu(linha, escolha, *moldes, command=selecionar_molde).pack(side="left")
+
+    resultado = {"valor": None}
+
+    def confirmar():
+        resultado["valor"] = [projetos[i]["caminho"] for i in lista.curselection()]
+        janela.destroy()
+
+    botoes = tk.Frame(janela)
+    botoes.pack(fill="x", padx=12, pady=(8, 10))
+    tk.Button(botoes, text="Cancelar", command=janela.destroy).pack(side="right")
+    tk.Button(botoes, text="Regerar", command=confirmar).pack(side="right", padx=4)
+    pai.wait_window(janela)
+    return resultado["valor"] or None

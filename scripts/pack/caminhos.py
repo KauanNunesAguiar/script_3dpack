@@ -5,7 +5,8 @@ Estrutura esperada (a raiz do pack fica uma pasta acima de scripts/):
   assets/minecraft/models/block/<bloco>.json                     models que o jogo usa
   assets/minecraft/textures/block/<textura>.png
   assets/model_templates/models/block/_bases/                     parents (block.json, slab.json...)
-  assets/model_templates/models/block/<bloco>/block.json         templates gerados do bloco
+  assets/model_templates/models/block/<molde>/v1/block.json      templates gerados, uma pasta por versão
+  assets/model_templates/models/block/<molde>/v2/block.json      do model (v1 = base, v2 = variação 2...)
   scripts/models/<bloco>.json                                    projeto (relevo e texturas) para reimportar
 """
 
@@ -31,8 +32,8 @@ def nome_de_recurso(texto, padrao="bloco"):
 
 
 def caminho_do_modelo(localizacao, raiz=RAIZ):
-    """'model_templates:block/cobblestone/block'
-    -> <raiz>/assets/model_templates/models/block/cobblestone/block.json"""
+    """'model_templates:block/cobblestone/v1/block'
+    -> <raiz>/assets/model_templates/models/block/cobblestone/v1/block.json"""
     ns, _, caminho = localizacao.partition(":")
     return raiz / "assets" / ns / "models" / Path(*(caminho + ".json").split("/"))
 

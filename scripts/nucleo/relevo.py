@@ -1,6 +1,6 @@
 """Relevo positivo (para fora): placas finas que saem de cada face da peça."""
 
-from nucleo.ajustes import EPS_BORDA
+from nucleo.ajustes import EPS_RELEVO
 from nucleo.geometria import arredonda, pontos_da_face
 from nucleo.grade import altura_em
 from nucleo.minecraft import EIXO_DO_LADO, FACES, OPOSTA, PLANO_DA_FACE, PROJECAO
@@ -53,16 +53,19 @@ def vizinhos_do_lado(face, lado, de, para, regiao):
 
 
 def _afasta_bordas(de, para, face):
-    """Recua as arestas do relevo que caem nas bordas do bloco, nos eixos paralelos à face.
-    Assim a peça não fica no mesmo plano das faces do bloco vizinho, que é o que causa o pisca.
+    """Encolhe a caixa do relevo (EPS_RELEVO do eixo da face) nos eixos paralelos à face. Assim
+    a peça não fica no mesmo plano das faces do bloco vizinho (a borda, o topo de um slab, o degrau
+    de uma escada) nem das de um relevo de outra face que cai na mesma coluna de pixels, que é o
+    que causa o pisca.
     """
     normal = EIXO_DO_LADO[face]
+    eps = EPS_RELEVO[normal]
     novo_de, novo_para = list(de), list(para)
     for eixo in range(3):
         if eixo == normal:  # o eixo que sai do bloco fica como está
             continue
-        novo_de[eixo] = min(max(de[eixo], EPS_BORDA), 16 - EPS_BORDA)
-        novo_para[eixo] = min(max(para[eixo], EPS_BORDA), 16 - EPS_BORDA)
+        novo_de[eixo] = de[eixo] + eps
+        novo_para[eixo] = para[eixo] - eps
     return novo_de, novo_para
 
 

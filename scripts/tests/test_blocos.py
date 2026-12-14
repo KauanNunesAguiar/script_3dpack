@@ -16,11 +16,8 @@ from pack.blocos import (
     carregar_extras,
     carregar_variacoes,
     copiar_extra,
-    extra_de_json,
-    extra_para_json,
-    variacao_de_json,
-    variacao_para_json,
 )
+from projeto.dados import Bloco, Variacao
 
 
 def main():
@@ -67,8 +64,8 @@ def main():
         indices, mapa = {"A": "0"}, {"0": "chave_nova"}
         e0["peso"] = 3
         e0["prefixo"] = "spruce"
-        ida = json.loads(json.dumps(extra_para_json(e0, indices)))  # tem de ser JSON de verdade
-        volta = extra_de_json(ida, mapa)
+        ida = json.loads(json.dumps(Bloco.de_dict(e0).para_json(indices)))  # tem de ser JSON de verdade
+        volta = Bloco.de_json(ida, mapa).para_dict()
         if volta["nome"] != "spruce_planks" or volta["prefixo"] != "spruce" or volta["peso"] != 3:
             erros.append(f"json: {volta['nome']} {volta['prefixo']} {volta['peso']}")
         if list(volta["texturas"]) != ["chave_nova"] or volta["texturas"]["chave_nova"]["nome"] != "spruce_planks":
@@ -81,10 +78,10 @@ def main():
 
         # formato antigo (sem peso, sem variações, sem molde) ainda é lido
         antigo = {"nome": "x", "texturas": {"0": {"nome": "x", "png": ida["texturas"]["0"]["png"]}}}
-        lido = extra_de_json(antigo, mapa)
+        lido = Bloco.de_json(antigo, mapa).para_dict()
         if lido["peso"] != 1 or lido["variacoes"] != [] or lido["prefixo"] != "":
             erros.append("json: projeto antigo")
-        v2 = variacao_de_json(variacao_para_json(variacoes[0], indices), mapa)
+        v2 = Variacao.de_json(Variacao.de_dict(variacoes[0]).para_json(indices), mapa).para_dict()
         if v2["peso"] != 1 or v2["molde"] != "":
             erros.append("json: variação simples")
 

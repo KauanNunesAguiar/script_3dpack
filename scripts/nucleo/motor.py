@@ -2,7 +2,8 @@
 Base com recessos vazios + relevo positivo de cada face."""
 
 from nucleo.ajustes import FRACAO_MIN_BASE, PASSO_RECESSO, SALTO_MIN_BASE
-from nucleo.grade import parte_negativa, parte_positiva, recortar_mascara
+from nucleo.geometria import girar_uv_180
+from nucleo.grade import girar_180, parte_negativa, parte_positiva, recortar_mascara
 from nucleo.minecraft import FACES, NOMES_FACE
 from nucleo.parte import CUBO_INTEIRO
 from nucleo.recesso import caixa_do_recesso, decompor_base, elemento_base
@@ -38,10 +39,17 @@ def gerar_elementos(faces, texturas, tex_de_face, parte=CUBO_INTEIRO):
     volume da parte expõe naquela direção: só os pixels da máscara do patch contam, e o
     relevo sai do plano do patch."""
     patches = patches_do_volume(parte.volume)
+    giradas = set(parte.faces_giradas)
+
+    def relevo_da_face(f):
+        """Relevo na posição em que ele aparece no model: numa face com a textura girada
+        180°, o pixel (x, z) da textura aparece em (15 - x, 15 - z)."""
+        grade = texturas[faces[f]]["relevo"]
+        return girar_180(grade) if f in giradas else grade
 
     recessos = []
     for f in FACES:
-        grade = texturas[faces[f]]["relevo"]
+        grade = relevo_da_face(f)
         for patch in patches[f]:
             recorte = recortar_mascara(grade, patch.mascara)
             for u0, v0, u1, v1, d in agrupar_retangulos(
@@ -58,24 +66,24 @@ def gerar_elementos(faces, texturas, tex_de_face, parte=CUBO_INTEIRO):
             grupo, nome = "Base", f"base_{i:03d}"
         else:
             grupo, nome = "Base2", f"base2_{i - n_principal:03d}"
-        elementos.append(elemento_base(nome, de, para, lados, tex_de_face))
+        elementos.append(elemento_base(nome, de, para, lados, tex_de_face, giradas))
         pastas[grupo].append(nome)
 
     for f in FACES:
         pasta = pastas.setdefault(NOMES_FACE[f], [])
         numero = 0
         for patch in patches[f]:
-            grade = parte_positiva(
-                recortar_mascara(texturas[faces[f]]["relevo"], patch.mascara)
-            )
+            grade = parte_positiva(recortar_mascara(relevo_da_face(f), patch.mascara))
             for u0, v0, u1, v1, h in agrupar_retangulos(grade):
                 numero += 1
                 nome = f"{NOMES_FACE[f].lower()}_{numero:03d}"
                 de, para = caixa_do_relevo(f, u0, v0, u1, v1, h, patch.plano)
-                elementos.append(
-                    elemento_relevo(
-                        f, de, para, tex_de_face[f], (u0, v0, u1, v1), nome, grade, patch.plano
-                    )
+                elemento = elemento_relevo(
+                    f, de, para, tex_de_face[f], (u0, v0, u1, v1), nome, grade, patch.plano
                 )
+                if f in giradas:
+                    for cara in elemento["faces"].values():
+                        cara["uv"] = girar_uv_180(cara["uv"])
+                elementos.append(elemento)
                 pasta.append(nome)
     return elementos, pastas

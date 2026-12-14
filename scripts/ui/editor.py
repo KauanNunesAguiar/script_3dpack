@@ -2,42 +2,52 @@
 
 import json
 import os
+import random
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 from PIL import Image, ImageTk
 
 from formas.registro import FORMAS
 from nucleo.grade import nova_grade, tem_relevo
-from nucleo.imagens import png_de_base64, png_em_base64
+from nucleo.imagens import irma_da_textura, ler_mcmeta, n_quadros, quadro, tamanho_valido
 from nucleo.minecraft import FACES, LADOS, NOMES_FACE, TAMANHO
 from nucleo.modelo import gerar_modelo
 from nucleo.texturas import nomes_dos_slots, texturas_usadas
 from nucleo.volume import patches_do_volume
 from pack.blocos import (
     copiar_extra,
+    copiar_textura,
     copiar_variacao,
-    extra_de_json,
-    extra_para_json,
-    variacao_de_json,
-    variacao_para_json,
 )
 from pack.caminhos import RAIZ, nome_de_recurso, pasta_projetos
 from pack.escritor import apagar_antigos, escrever_bloco
 from pack.geracao import gerar_templates
-from pack.nomes import NomesDoBloco, prefixo_automatico
+from pack.nomes import NomesDoBloco, molde_sugerido, nome_do_bloco_do_png, prefixo_automatico
+from projeto.arquivo import antigos_do_lote, listar_projetos, regerar_projetos
+from projeto.arquivo import de_json, para_json
+from projeto.dados import Projeto
 from ui.constantes import DESFAZER_MAX, ESCALA, PADRAO, PASSO_RELEVO, RELEVO_MAX
 from ui.ferramentas import (
     alvos_do_balde,
+    biselar,
+    camada_do_relevo,
+    deslocar,
+    deslocar_imagem,
     espelhar,
     espelhar_imagem,
     girar,
     girar_imagem,
     inverter,
+    mapa_para_relevo,
+    pixels_do_pincel,
     preencher,
     preencher_retangulo,
+    relevo_para_mapa,
+    ruido,
 )
-from ui.janelas import escolher_faces, janela_blocos
+from ui.janelas import escolher_faces, janela_blocos, janela_regerar
+from ui.mosaico import JanelaMosaico
 from ui.visualizador import JanelaVisualizacao
 
 ROTULO_BASE = "Base (relevo do molde)"
@@ -86,6 +96,11 @@ class Editor:
         self.face_atual = tk.StringVar(value="north")
         self.ferramenta = tk.StringVar(value="pincel")
         self.nivel = tk.DoubleVar(value=0.5)
+        self.quadro = tk.IntVar(value=1)  # quadro mostrado de uma textura animada (começa em 1)
+        self.tamanho_pincel = tk.IntVar(value=1)  # lado do pincel, em pixels
+        # ao trocar a textura de uma face, a nova começa com o relevo da que estava lá
+        self.manter_relevo = tk.BooleanVar(value=True)
+        self._janela_mosaico = None
         self.nome = tk.StringVar(value="bloco")
         self.prefixo = tk.StringVar(value="")  # vazio = automático (oak_planks -> oak)
         self.molde = tk.StringVar(value="")  # vazio = igual ao nome
@@ -95,8 +110,8 @@ class Editor:
         # variações 2, 3... do bloco principal (a 1 é a textura que se pinta) e o peso da 1
         self.variacoes_principal = []
         self.peso_principal = 1
-        # o que se pinta: None = a base (o relevo do molde); ("p", i) = variação i+2 do principal
-        # com relevo próprio; ("e", bloco, i) = variação i+2 de um bloco extra com relevo próprio
+        # o que se pinta: None = a base (v1 do molde); ("p", i) = a variação i+2 do bloco principal,
+        # quando ela tem model próprio (v2, v3...). Esse model é do molde: os extras o usam também
         self.alvo_edicao = None
         self.alvo_rotulo = tk.StringVar(value=ROTULO_BASE)
         self._rotulos_alvo = None  # para só remontar o menu quando a lista muda
@@ -154,6 +169,21 @@ class Editor:
         tk.Button(barra, text="Blocos e variações...", command=self.gerenciar_blocos).pack(
             side="left", padx=(4, 0)
         )
+        tk.Button(barra, text="Regerar projetos...", command=self.regerar_todos).pack(
+            side="left", padx=(4, 0)
+        )
+        rapida = tk.Frame(self.raiz)
+        rapida.pack(fill="x", padx=8, pady=(0, 4))
+        tk.Label(rapida, text="Texturas de uma vez:").pack(side="left")
+        tk.Button(rapida, text="Lado + ponta (pilar)...", command=self.abrir_lado_ponta).pack(
+            side="left", padx=4
+        )
+        tk.Button(rapida, text="Topo, lado e baixo...", command=self.abrir_topo_lado_baixo).pack(
+            side="left"
+        )
+        tk.Checkbutton(
+            rapida, text="Manter o relevo ao trocar a textura", variable=self.manter_relevo
+        ).pack(side="left", padx=10)
 
     def _montar_nomes(self):
         linha = tk.Frame(self.raiz)
@@ -164,6 +194,7 @@ class Editor:
         tk.Entry(linha, textvariable=self.prefixo, width=10).pack(side="left")
         tk.Label(linha, text="Molde:").pack(side="left", padx=(10, 2))
         tk.Entry(linha, textvariable=self.molde, width=10).pack(side="left")
+        self.btn_molde = tk.Button(linha, command=self._usar_molde_sugerido)  # só aparece com sugestão
         self.lbl_nomes = tk.Label(self.raiz, anchor="w")
         self.lbl_nomes.pack(fill="x", padx=8)
         for var in (self.nome, self.prefixo, self.molde):
@@ -176,13 +207,22 @@ class Editor:
         molde = nome_de_recurso(self.molde.get(), padrao="") if self.molde.get().strip() else ""
         return NomesDoBloco(nome, prefixo or prefixo_automatico(nome), molde or nome)
 
+    def _usar_molde_sugerido(self):
+        self.molde.set(molde_sugerido(self._nomes_do_bloco().nome))
+
     def _atualizar_dica_dos_nomes(self):
         nomes = self._nomes_do_bloco()
+        sugerido = molde_sugerido(nomes.nome)
+        if sugerido and sugerido != nomes.molde:  # oak_planks com molde oak_planks: sugere planks
+            self.btn_molde.config(text=f"Usar molde '{sugerido}'")
+            self.btn_molde.pack(side="left", padx=6)
+        else:
+            self.btn_molde.pack_forget()
         ids = ", ".join(nomes.id_do_bloco(f) for f in self._formas_marcadas()) or "(nenhuma forma)"
         extras = f"  + {len(self.extras)} bloco(s) extra(s)" if self.extras else ""
         n_var = len(self.variacoes_principal) + sum(len(e.get("variacoes", [])) for e in self.extras)
         variacoes = f"  | {n_var} variação(ões)" if n_var else ""
-        n_proprio = sum(1 for v in self._variacoes() if v.get("relevo"))
+        n_proprio = sum(1 for v in self.variacoes_principal if v.get("relevo"))
         proprio = f" ({n_proprio} com relevo próprio)" if n_proprio else ""
         self.lbl_nomes.config(text=f"Gera: {ids}{extras}{variacoes}{proprio}   |   molde: {nomes.molde}")
 
@@ -209,6 +249,15 @@ class Editor:
             variable=self.esconder,
             command=self._atualizar,
         ).pack(side="right")
+        # só aparece em textura animada: o relevo é um só, o quadro é só para ver e pintar com a cor certa
+        self.quadro_animacao = tk.Frame(linha_textura)
+        tk.Label(self.quadro_animacao, text="Quadro:").pack(side="left")
+        self.seletor_quadro = tk.Spinbox(
+            self.quadro_animacao, from_=1, to=1, width=3, textvariable=self.quadro, command=self._atualizar
+        )
+        self.seletor_quadro.pack(side="left")
+        self.lbl_quadros = tk.Label(self.quadro_animacao)
+        self.lbl_quadros.pack(side="left")
 
     def _montar_forma(self):
         linha = tk.Frame(self.raiz)
@@ -219,7 +268,7 @@ class Editor:
                 linha,
                 text=forma.nome,
                 variable=self.formas_marcadas[id_forma],
-                command=self._trocar_formas,
+                command=lambda i=id_forma: self._trocar_formas(i),
             ).pack(side="left", padx=2)
         # só aparece quando há mais de uma parte marcada (ex.: cubo + slab de baixo e de cima)
         self.quadro_partes = tk.Frame(linha)
@@ -244,7 +293,13 @@ class Editor:
             command=lambda _: self._atualizar(),
         ).pack(side="left", padx=2)
 
-    def _trocar_formas(self):
+    def _trocar_formas(self, clicada=None):
+        if clicada and self.formas_marcadas[clicada].get():
+            # formas que geram o mesmo bloco (o cubo e o pilar: oak_log) não se combinam
+            quer = FORMAS[clicada]
+            for outra_id, outra in FORMAS.items():
+                if outra_id != clicada and (outra.bloco, outra.usa_prefixo) == (quer.bloco, quer.usa_prefixo):
+                    self.formas_marcadas[outra_id].set(False)
         nomes = [parte.nome for _, parte in self._partes_marcadas()]
         if nomes and self.parte_previa.get() not in nomes:
             self.parte_previa.set(nomes[0])
@@ -316,6 +371,8 @@ class Editor:
                 variable=self.ferramenta,
                 indicatoron=False,
             ).pack(side="left", padx=2)
+        tk.Label(ferramentas, text="Pincel (px):").pack(side="left", padx=(10, 2))
+        tk.OptionMenu(ferramentas, self.tamanho_pincel, 1, 2, 3, 4).pack(side="left")
 
     def _montar_acoes(self):
         linha1 = tk.Frame(self.raiz)
@@ -348,6 +405,26 @@ class Editor:
             side="left", padx=4
         )
         tk.Button(linha2, text="Visualizar 3D", command=self._visualizar_3d).pack(
+            side="left"
+        )
+
+        linha3 = tk.Frame(self.raiz)
+        linha3.pack(fill="x", padx=8, pady=(0, 4))
+        tk.Button(linha3, text="Bisel...", command=self._biselar).pack(side="left")
+        tk.Button(linha3, text="Ruído...", command=self._ruido).pack(side="left", padx=4)
+        tk.Label(linha3, text="Deslocar (cíclico):").pack(side="left", padx=(8, 2))
+        for texto, dx, dz in (("esq.", -1, 0), ("dir.", 1, 0), ("cima", 0, -1), ("baixo", 0, 1), ("meio", 8, 8)):
+            tk.Button(
+                linha3, text=texto, command=lambda dx=dx, dz=dz: self._deslocar(dx, dz),
+            ).pack(side="left", padx=1)
+
+        linha4 = tk.Frame(self.raiz)
+        linha4.pack(fill="x", padx=8, pady=(0, 4))
+        tk.Button(linha4, text="Mosaico", command=self._abrir_mosaico).pack(side="left")
+        tk.Button(linha4, text="Exportar relevo (PNG)...", command=self.exportar_relevo).pack(
+            side="left", padx=4
+        )
+        tk.Button(linha4, text="Importar relevo (PNG)...", command=self.importar_relevo).pack(
             side="left"
         )
 
@@ -396,29 +473,41 @@ class Editor:
             for variacao in extra.get("variacoes", []):
                 yield variacao["texturas"]
 
-    def _skins(self):
-        """As texturas que acompanham o relevo da base: espelhar, girar e trocar a textura
-        principal valem para elas. Variações com relevo próprio têm arte independente e ficam de fora."""
-        for variacao in self.variacoes_principal:
-            if not variacao.get("relevo"):
-                yield variacao["texturas"]
-        for extra in self.extras:
-            yield extra["texturas"]
-            for variacao in extra.get("variacoes", []):
+    def _tem_relevo_proprio(self, i):
+        """A variação i+2 do bloco principal tem model próprio (v<i+2>)?"""
+        return i < len(self.variacoes_principal) and bool(self.variacoes_principal[i].get("relevo"))
+
+    def _indice_em_edicao(self):
+        """Índice (na lista de variações do principal) da variação que está sendo pintada, ou None."""
+        return self.alvo_edicao[1] if self._variacao_em_edicao() is not None else None
+
+    def _skins(self, indice=None):
+        """As texturas que acompanham o relevo em edição: espelhar e girar valem para elas.
+        indice None = a base (v1): vale para as variações que usam o v1. indice i = o model da
+        variação i+2: vale para a variação de mesmo número dos blocos extras, que usam o mesmo model.
+        A variação com model próprio tem arte independente da base."""
+        if indice is None:
+            for variacao in self.variacoes_principal:
                 if not variacao.get("relevo"):
                     yield variacao["texturas"]
+            for extra in self.extras:
+                yield extra["texturas"]
+                for i, variacao in enumerate(extra.get("variacoes", [])):
+                    if variacao.get("molde") or not self._tem_relevo_proprio(i):
+                        yield variacao["texturas"]
+        else:
+            for extra in self.extras:
+                variacoes = extra.get("variacoes", [])
+                if indice < len(variacoes) and not variacoes[indice].get("molde"):
+                    yield variacoes[indice]["texturas"]
 
     def _alvos_de_edicao(self):
-        """[(rótulo, alvo)]: a base e cada variação que tem relevo próprio."""
+        """[(rótulo, alvo)]: a base e cada variação do bloco principal que tem model próprio."""
         alvos = [(ROTULO_BASE, None)]
         nome = self._nomes_do_bloco().nome
         for i, v in enumerate(self.variacoes_principal):
             if v.get("relevo"):
                 alvos.append((f"{nome} v{i + 2}", ("p", i)))
-        for b, extra in enumerate(self.extras):
-            for i, v in enumerate(extra.get("variacoes", [])):
-                if v.get("relevo"):
-                    alvos.append((f"{extra['nome']} v{i + 2}", ("e", b, i)))
         return alvos
 
     def _variacao_em_edicao(self):
@@ -427,11 +516,8 @@ class Editor:
         if alvo is None:
             return None
         try:
-            if alvo[0] == "p":
-                variacao = self.variacoes_principal[alvo[1]]
-            else:
-                variacao = self.extras[alvo[1]]["variacoes"][alvo[2]]
-        except (IndexError, KeyError):
+            variacao = self.variacoes_principal[alvo[1]]
+        except IndexError:
             return None
         return variacao if variacao.get("relevo") else None
 
@@ -495,11 +581,7 @@ class Editor:
             "variacoes_principal": [copiar_variacao(v) for v in self.variacoes_principal],
             "peso_principal": self.peso_principal,
             "texturas": {
-                k: {
-                    "nome": t["nome"],
-                    "imagem": t["imagem"].copy(),
-                    "relevo": [linha[:] for linha in t["relevo"]],
-                }
+                k: {**copiar_textura(t), "relevo": [linha[:] for linha in t["relevo"]]}
                 for k, t in self.texturas.items()
             },
         }
@@ -572,29 +654,38 @@ class Editor:
             text=f"{editando}Textura: {textura['nome']}   |   usada em: {', '.join(usada_em)}"
         )
 
+        total = n_quadros(textura["imagem"])
+        if total > 1:
+            self.seletor_quadro.config(to=total)
+            self.lbl_quadros.config(text=f"de {total}")
+            self.quadro_animacao.pack(side="right", padx=8)
+        else:
+            self.quadro_animacao.pack_forget()
         if self.esconder.get():
             base = Image.new("RGBA", (TAMANHO, TAMANHO), (200, 200, 200, 255))
         else:
-            base = textura["imagem"]
+            base = self._quadro_em_exibicao(textura["imagem"])
         sombra = self._sombra_do_que_nao_e_usado()
         if sombra is not None:
             base = Image.alpha_composite(base, sombra)
 
-        camada = Image.new("RGBA", (TAMANHO, TAMANHO), (0, 0, 0, 0))
-        relevo = textura["relevo"]
-        for z in range(TAMANHO):
-            for x in range(TAMANHO):
-                h = relevo[z][x]
-                if h != 0:
-                    t = min(abs(h) / RELEVO_MAX, 1)
-                    cor = (
-                        (255, 0, 0) if h > 0 else (0, 160, 255)
-                    )  # vermelho sai, azul entra
-                    camada.putpixel((x, z), (*cor, int(80 + 175 * t)))
-        imagem = Image.alpha_composite(base, camada)
+        imagem = Image.alpha_composite(base, camada_do_relevo(textura["relevo"], RELEVO_MAX))
         imagem = imagem.resize((TAMANHO * ESCALA, TAMANHO * ESCALA), Image.NEAREST)
         self.foto = ImageTk.PhotoImage(imagem)
         self.canvas.itemconfig(self.imagem_id, image=self.foto)
+        if self._janela_mosaico is not None:
+            if self._janela_mosaico.existe():
+                self._janela_mosaico.atualizar()
+            else:
+                self._janela_mosaico = None
+
+    def _quadro_em_exibicao(self, imagem):
+        """O quadro 16x16 que a tela mostra (o escolhido em "Quadro", ou o último se a textura tem menos)."""
+        try:
+            indice = int(self.quadro.get()) - 1
+        except (tk.TclError, ValueError):  # campo vazio ou texto enquanto se digita
+            indice = 0
+        return quadro(imagem, max(0, min(indice, n_quadros(imagem) - 1)))
 
     def _pressionou(self, evento, valor):
         x, z = evento.x // ESCALA, evento.y // ESCALA
@@ -637,7 +728,7 @@ class Editor:
             return
         ferramenta = self.ferramenta.get()
         if ferramenta == "pincel":
-            alvos = [(x, z)]
+            alvos = pixels_do_pincel(x, z, self.tamanho_pincel.get())
         else:
             alvos = alvos_do_balde(
                 self._textura_atual()["imagem"],
@@ -663,7 +754,7 @@ class Editor:
         x, z = evento.x // ESCALA, evento.y // ESCALA
         if 0 <= x < TAMANHO and 0 <= z < TAMANHO:
             h = self._relevo_atual()[z][x]
-            cor = self._textura_atual()["imagem"].getpixel((x, z))
+            cor = self._quadro_em_exibicao(self._textura_atual()["imagem"]).getpixel((x, z))
             self.info.config(text=f"Pixel ({x}, {z}) — relevo: {h:.2f} px — cor: {cor}")
 
     # ----- ferramentas de edição -----
@@ -689,11 +780,10 @@ class Editor:
         textura["relevo"], textura["imagem"] = espelhar(
             textura["relevo"], textura["imagem"], horizontal
         )
-        if self._variacao_em_edicao() is None:  # a variação com relevo próprio não segue a base
-            for skin in self._skins():  # as outras texturas acompanham o relevo
-                x = skin.get(self.faces[self.face_atual.get()])
-                if x:
-                    x["imagem"] = espelhar_imagem(x["imagem"], horizontal)
+        for skin in self._skins(self._indice_em_edicao()):  # as outras texturas acompanham o relevo
+            x = skin.get(self.faces[self.face_atual.get()])
+            if x:
+                x["imagem"] = espelhar_imagem(x["imagem"], horizontal)
         self._atualizar()
 
     def _girar(self):
@@ -702,11 +792,101 @@ class Editor:
         textura["relevo"], textura["imagem"] = girar(
             textura["relevo"], textura["imagem"]
         )
-        if self._variacao_em_edicao() is None:
-            for skin in self._skins():
-                x = skin.get(self.faces[self.face_atual.get()])
-                if x:
-                    x["imagem"] = girar_imagem(x["imagem"])
+        for skin in self._skins(self._indice_em_edicao()):
+            x = skin.get(self.faces[self.face_atual.get()])
+            if x:
+                x["imagem"] = girar_imagem(x["imagem"])
+        self._atualizar()
+
+    def _deslocar(self, dx, dz):
+        self._salvar_estado()
+        textura = self._textura_atual()
+        textura["relevo"], textura["imagem"] = deslocar(textura["relevo"], textura["imagem"], dx, dz)
+        for skin in self._skins(self._indice_em_edicao()):  # as outras texturas acompanham o relevo
+            x = skin.get(self.faces[self.face_atual.get()])
+            if x:
+                x["imagem"] = deslocar_imagem(x["imagem"], dx, dz)
+        self._atualizar()
+
+    def _biselar(self):
+        degrau = simpledialog.askfloat(
+            "Bisel",
+            "Quanto a borda de cada platô desce (e a de cada poço sobe), em px:",
+            initialvalue=0.25,
+            minvalue=PASSO_RELEVO,
+            maxvalue=RELEVO_MAX,
+            parent=self.raiz,
+        )
+        if degrau is None:
+            return
+        self._salvar_estado()
+        mudou = biselar(self._relevo_atual(), degrau)
+        self.info.config(text=f"Bisel: {mudou} pixels mudaram")
+        self._atualizar()
+
+    def _ruido(self):
+        densidade = simpledialog.askinteger(
+            "Ruído",
+            f"Espalhar o relevo de {self.nivel.get():+g} px em quantos % dos pixels sem relevo?",
+            initialvalue=15,
+            minvalue=1,
+            maxvalue=100,
+            parent=self.raiz,
+        )
+        if densidade is None:
+            return
+        self._salvar_estado()
+        mudou = ruido(
+            self._relevo_atual(), round(self.nivel.get(), 2), densidade / 100, random.randrange(10**6)
+        )
+        self.info.config(text=f"Ruído: {mudou} pixels mudaram (Ctrl+Z desfaz e dá para tentar de novo)")
+        self._atualizar()
+
+    def _abrir_mosaico(self):
+        if self._janela_mosaico is not None and self._janela_mosaico.existe():
+            self._janela_mosaico.trazer_para_frente()
+            return
+
+        def obter():
+            textura = self._textura_atual()
+            return self._quadro_em_exibicao(textura["imagem"]), textura["relevo"], self.esconder.get()
+
+        self._janela_mosaico = JanelaMosaico(self.raiz, obter)
+
+    def exportar_relevo(self):
+        textura = self._textura_atual()
+        caminho = filedialog.asksaveasfilename(
+            defaultextension=".png",
+            initialfile=f"{nome_de_recurso(textura['nome'])}_relevo.png",
+            filetypes=[("PNG", "*.png")],
+        )
+        if not caminho:
+            return
+        try:
+            relevo_para_mapa(textura["relevo"], RELEVO_MAX).save(caminho)
+        except OSError as erro:
+            messagebox.showerror("Erro", f"Não consegui gravar o PNG:\n{erro}")
+            return
+        messagebox.showinfo(
+            "Relevo exportado",
+            "PNG 16x16 em tons de cinza: o cinza médio é sem relevo, mais claro sai da peça e mais "
+            f"escuro entra (branco e preto são {RELEVO_MAX:+g} e {-RELEVO_MAX:+g} px).\n\n"
+            'Pinte no seu editor de imagem, sem mudar o tamanho, e volte com "Importar relevo (PNG)...".',
+        )
+
+    def importar_relevo(self):
+        caminho = filedialog.askopenfilename(
+            filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
+        )
+        if not caminho:
+            return
+        try:
+            grade = mapa_para_relevo(Image.open(caminho), RELEVO_MAX, PASSO_RELEVO)
+        except (OSError, ValueError) as erro:
+            messagebox.showerror("Erro", f"Não consegui usar o mapa de alturas:\n{erro}")
+            return
+        self._salvar_estado()
+        self._textura_atual()["relevo"] = grade
         self._atualizar()
 
     def _modelo_da_parte(self, forma, parte):
@@ -740,7 +920,7 @@ class Editor:
         texturas = self._texturas_da_edicao()
         usados = texturas_usadas(self.faces)
         slots = nomes_dos_slots(usados)
-        imagens = {slots[c]: texturas[c]["imagem"] for c in usados}
+        imagens = {slots[c]: self._quadro_em_exibicao(texturas[c]["imagem"]) for c in usados}
         return modelo, imagens
 
     def _visualizar_3d(self):
@@ -748,39 +928,47 @@ class Editor:
 
     # ----- texturas e faces -----
 
-    def abrir(self):
-        caminho = filedialog.askopenfilename(
-            filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
+    def _pedir_png(self, titulo):
+        return filedialog.askopenfilename(
+            title=titulo, filetypes=[("PNG", "*.png"), ("Todos os arquivos", "*.*")]
         )
-        if not caminho:
-            return
+
+    def _ler_png(self, caminho):
+        """A imagem 16x16 do PNG, ou None (depois de explicar o problema)."""
         try:
             imagem = Image.open(caminho).convert("RGBA")
         except OSError as erro:
             messagebox.showerror("Erro", f"Não consegui abrir a imagem:\n{erro}")
-            return
-        if imagem.size != (TAMANHO, TAMANHO):
+            return None
+        if not tamanho_valido(imagem):
             messagebox.showerror(
                 "Tamanho inválido",
-                f"A textura precisa ser {TAMANHO}x{TAMANHO} px. "
-                f"A sua tem {imagem.width}x{imagem.height}.",
+                f"A textura precisa ser {TAMANHO}x{TAMANHO} px, ou uma textura animada com {TAMANHO} px de "
+                f"largura e altura múltipla de {TAMANHO}. A sua tem {imagem.width}x{imagem.height}.",
             )
-            return
-        escolhidas = escolher_faces(
-            self.raiz, "Aplicar a textura em quais faces?", [self.face_atual.get()]
-        )
-        if not escolhidas:
-            return
-        self._salvar_estado()
-        # se o mesmo arquivo já foi carregado antes, reaproveita o relevo dele
+            return None
+        return imagem
+
+    def _aplicar_textura(self, caminho, imagem, faces):
+        """Põe a textura nas faces. Se o arquivo já foi carregado antes, reaproveita o relevo dele;
+        se é novo, começa com o relevo da textura que estava nas faces (quando era uma só e
+        "Manter o relevo" está marcado)."""
+        antigas = {self.faces[f] for f in faces}
         if caminho not in self.texturas:
+            relevo = nova_grade()
+            if self.manter_relevo.get() and len(antigas) == 1:
+                relevo = [linha[:] for linha in self.texturas[next(iter(antigas))]["relevo"]]
             self.texturas[caminho] = {
                 "nome": os.path.splitext(os.path.basename(caminho))[0],
                 "imagem": imagem,
-                "relevo": nova_grade(),
+                "relevo": relevo,
             }
-        antigas = {self.faces[f] for f in escolhidas}
-        for f in escolhidas:
+            mcmeta, aviso = ler_mcmeta(caminho)  # textura animada: o .mcmeta ao lado do PNG vai junto
+            if mcmeta is not None:
+                self.texturas[caminho]["mcmeta"] = mcmeta
+            if aviso:
+                messagebox.showwarning("Arquivo .mcmeta", aviso)
+        for f in faces:
             self.faces[f] = caminho
         for antiga in antigas:  # textura substituída por inteiro: as outras passam para a nova
             if antiga != caminho and antiga not in self.faces.values():
@@ -791,25 +979,102 @@ class Editor:
                     relevo = variacao.get("relevo")
                     if relevo and antiga in relevo and caminho not in relevo:
                         relevo[caminho] = relevo.pop(antiga)
+
+    def _nome_a_partir_do_png(self, caminho):
+        """Enquanto o nome ainda é o padrão, ele vira o do arquivo (oak_log_top.png -> oak_log)."""
+        if self.nome.get().strip() in ("", "bloco"):
+            arquivo = os.path.splitext(os.path.basename(caminho))[0]
+            self.nome.set(nome_de_recurso(nome_do_bloco_do_png(arquivo)))
+
+    def abrir(self):
+        caminho = self._pedir_png("Textura desta face")
+        if not caminho:
+            return
+        imagem = self._ler_png(caminho)
+        if imagem is None:
+            return
+        escolhidas = escolher_faces(
+            self.raiz, "Aplicar a textura em quais faces?", [self.face_atual.get()]
+        )
+        if not escolhidas:
+            return
+        self._salvar_estado()
+        self._aplicar_textura(caminho, imagem, escolhidas)
+        self._nome_a_partir_do_png(caminho)
+        self._atualizar()
+
+    def _pedir_irma(self, lado, sufixos, titulo):
+        """O PNG ao lado do de lado (x_top.png...); se não existir, pede ao usuário. "" se cancelar."""
+        achada = irma_da_textura(lado, sufixos)
+        return achada or self._pedir_png(titulo)
+
+    def abrir_lado_ponta(self):
+        """Pilar: a textura de lado nas quatro faces laterais e a da ponta em cima e embaixo."""
+        lado = self._pedir_png("Textura do LADO (ex.: oak_log.png)")
+        if not lado:
+            return
+        arquivo = os.path.basename(lado)
+        ponta = self._pedir_irma(
+            lado, ("_top", "_end"), f"Não achei a ponta de {arquivo}. Escolha a textura da PONTA (ex.: oak_log_top.png)"
+        )
+        if not ponta:
+            return
+        imagens = [self._ler_png(c) for c in (lado, ponta)]
+        if any(i is None for i in imagens):
+            return
+        self._salvar_estado()
+        self._aplicar_textura(lado, imagens[0], list(LADOS))
+        self._aplicar_textura(ponta, imagens[1], ["up", "down"])
+        self.formas_marcadas["pilar"].set(True)  # o pilar tira o cubo (os dois geram o mesmo bloco)
+        self._nome_a_partir_do_png(lado)
+        self._trocar_formas("pilar")
+
+    def abrir_topo_lado_baixo(self):
+        """Textura de cima, de lado e de baixo diferentes (grama, mesa...)."""
+        lado = self._pedir_png("Textura do LADO (ex.: grass_block_side.png)")
+        if not lado:
+            return
+        arquivo = os.path.basename(lado)
+        topo = self._pedir_irma(
+            lado, ("_top",), f"Não achei a textura de CIMA de {arquivo} (x_top.png). Escolha o arquivo"
+        )
+        if not topo:
+            return
+        baixo = self._pedir_irma(
+            lado, ("_bottom",), f"Não achei a textura de BAIXO de {arquivo} (x_bottom.png). Cancelar usa a de cima"
+        )
+        caminhos = [lado, topo] + ([baixo] if baixo else [])
+        imagens = {c: self._ler_png(c) for c in caminhos}
+        if any(i is None for i in imagens.values()):
+            return
+        self._salvar_estado()
+        self._aplicar_textura(lado, imagens[lado], list(LADOS))
+        self._aplicar_textura(topo, imagens[topo], ["up"] + ([] if baixo else ["down"]))
+        if baixo:
+            self._aplicar_textura(baixo, imagens[baixo], ["down"])
+        self._nome_a_partir_do_png(lado)
         self._atualizar()
 
     def gerenciar_blocos(self):
         usados = texturas_usadas(self.faces)
-        if len(usados) != 1:
+        if len(usados) not in (1, 2):
             messagebox.showinfo(
                 "Blocos e variações",
-                "Por enquanto os blocos extras e as variações só funcionam quando todas as faces "
-                f"usam a mesma textura (este bloco usa {len(usados)}).",
+                "Os blocos extras e as variações funcionam com uma textura em todas as faces, ou com "
+                f"duas (lado e ponta, como o pilar). Este bloco usa {len(usados)}.",
             )
             return
+        # com duas texturas: a da ponta é a da face de cima e a outra é a do lado
+        ponta = self.faces["up"]
+        chaves = (usados[0],) if len(usados) == 1 else (next(c for c in usados if c != ponta), ponta)
         novo = janela_blocos(
             self.raiz,
             self._nomes_do_bloco().nome,
             self.peso_principal,
             self.variacoes_principal,
             self.extras,
-            usados[0],
-            self.texturas[usados[0]]["relevo"],
+            chaves,
+            {c: self.texturas[c]["relevo"] for c in chaves},
         )
         if novo is None:
             return
@@ -833,26 +1098,19 @@ class Editor:
 
     def _dados_do_gerador(self):
         """Tudo que é preciso para reabrir o projeto: texturas (em PNG), relevo e faces."""
-        indices = {chave: str(i) for i, chave in enumerate(self.texturas)}
-        return {
-            "versao": 5,
-            "nome": self.nome.get().strip() or "bloco",
-            "prefixo": self.prefixo.get().strip(),
-            "molde": self.molde.get().strip(),
-            "formas": [f.id for f in self._formas_marcadas()],
-            "peso": self.peso_principal,
-            "variacoes": [variacao_para_json(v, indices) for v in self.variacoes_principal],
-            "extras": [extra_para_json(e, indices) for e in self.extras],
-            "faces": {f: indices[self.faces[f]] for f in FACES},
-            "texturas": {
-                indices[chave]: {
-                    "nome": t["nome"],
-                    "relevo": t["relevo"],
-                    "png": png_em_base64(t["imagem"]),
-                }
-                for chave, t in self.texturas.items()
-            },
-        }
+        return para_json(
+            Projeto.de_argumentos(
+                self.nome.get().strip() or "bloco",
+                self.prefixo.get().strip(),
+                self.molde.get().strip(),
+                [f.id for f in self._formas_marcadas()],
+                self.peso_principal,
+                self.faces,
+                self.texturas,
+                self.extras,
+                self.variacoes_principal,
+            )
+        )
 
     def importar_json(self):
         pasta = pasta_projetos(self.raiz_pack)
@@ -869,42 +1127,13 @@ class Editor:
             messagebox.showerror("Erro", f"Não consegui ler o arquivo:\n{erro}")
             return
 
-        g = None
-        if isinstance(dados, dict):  # projeto de scripts/models, ou JSON antigo com gerador_dados
-            g = dados if "texturas" in dados else dados.get("gerador_dados")
-        if not g:
-            messagebox.showerror(
-                "Sem dados do gerador",
-                "Este JSON não tem os dados do gerador. Importe um arquivo da pasta "
-                "scripts/models (ou um JSON antigo gerado por este script). "
-                "Models editados no Blockbench não servem para importar.",
-            )
-            return
-
         try:
-            novas, mapa = {}, {}
-            for i, (antiga, t) in enumerate(g["texturas"].items()):
-                chave = f"__importada_{i}"
-                novas[chave] = {
-                    "nome": t["nome"],
-                    "imagem": png_de_base64(t["png"]),
-                    "relevo": [[float(v) for v in linha] for linha in t["relevo"]],
-                }
-                mapa[antiga] = chave
-            faces = {f: mapa[g["faces"][f]] for f in FACES}
-            nome = g.get("nome", "bloco")
-            # projetos antigos tinham uma forma só ("forma"); os mais antigos eram cubos
-            formas = g.get("formas") or ([g["forma"]] if "forma" in g else ["cubo"])
-            formas = [f for f in formas if f in FORMAS] or ["cubo"]
-            prefixo, molde = g.get("prefixo", ""), g.get("molde", "")
-            extras = [extra_de_json(e, mapa) for e in g.get("extras", [])]
-            peso = int(g.get("peso", 1))
-            variacoes = [variacao_de_json(v, mapa) for v in g.get("variacoes", [])]
-        except (KeyError, ValueError, TypeError, OSError) as erro:
-            messagebox.showerror(
-                "Erro", f"Os dados do gerador estão incompletos:\n{erro}"
-            )
+            p = de_json(dados).argumentos()
+        except ValueError as erro:
+            messagebox.showerror("Não consegui importar", str(erro))
             return
+        novas, faces, nome, formas = p["texturas"], p["faces"], p["nome"], p["formas"]
+        prefixo, molde, extras, peso, variacoes = p["prefixo"], p["molde"], p["extras"], p["peso"], p["variacoes"]
 
         self._salvar_estado()
         self.texturas = novas
@@ -919,6 +1148,47 @@ class Editor:
         for id_forma, var in self.formas_marcadas.items():
             var.set(id_forma in formas)
         self._trocar_formas()
+
+    def regerar_todos(self):
+        projetos = listar_projetos(self.raiz_pack)
+        if not projetos:
+            messagebox.showinfo(
+                "Regerar projetos", f"Não há projetos em {pasta_projetos(self.raiz_pack)}. Gere um bloco antes."
+            )
+            return
+        escolhidos = janela_regerar(self.raiz, projetos)
+        if not escolhidos:
+            return
+
+        def andamento(i, total, nome, feitas, partes, parte):
+            self.info.config(text=f"Projeto {i}/{total} ({nome}): {feitas}/{partes} {parte}...")
+            self.raiz.update_idletasks()
+
+        try:
+            resultados = regerar_projetos(escolhidos, self.raiz_pack, andamento)
+        finally:
+            self.info.config(text="")
+        feitos = [r for r in resultados if r.resultado is not None]
+        erros = [f"{r.nome}: {r.erro}" for r in resultados if r.resultado is None]
+        texto = f"{len(feitos)} de {len(resultados)} projetos regerados."
+        if erros:
+            texto += "\n\nNão foram regerados:\n" + "\n".join(erros)
+        avisos = [f"{r.nome}: {a}" for r in feitos for a in r.resultado.avisos]
+        if avisos:
+            texto += "\n\nAtenção:\n" + "\n".join(avisos)
+        antigos = antigos_do_lote(resultados)
+        if antigos:  # só o que nenhum projeto do lote gravou de novo
+            amostra = antigos[:8]
+            mais = len(antigos) - len(amostra)
+            pergunta = (
+                f"{len(antigos)} arquivos gerados antes não fazem mais parte de nenhum dos projetos "
+                "regerados:\n  " + "\n  ".join(amostra)
+                + (f"\n  ... e mais {mais}" if mais else "")
+                + "\n\nApagar esses arquivos? (Só faça isso se você regerou todos os projetos que usam esses moldes.)"
+            )
+            if messagebox.askyesno("Arquivos antigos", pergunta):
+                texto += f"\n\n{apagar_antigos(self.raiz_pack, antigos)} arquivos antigos apagados."
+        (messagebox.showwarning if erros else messagebox.showinfo)("Regerar projetos", texto)
 
     def gerar(self):
         formas = self._formas_marcadas()

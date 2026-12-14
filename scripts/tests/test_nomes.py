@@ -40,9 +40,14 @@ def main():
         erros.append("model do cubo")
     if n.modelo_do_jogo(escada, escada.partes[0]) != "minecraft:block/oak_stairs/east":
         erros.append("model da escada")
-    if n.template(slab.partes[0]) != "model_templates:block/planks/slab_bot":
-        erros.append("template usa a pasta do molde")
-    if n.template(slab.partes[0], "planks_b") != "model_templates:block/planks_b/slab_bot":
+    # templates: <molde>/v<versão>/<arquivo>; a v1 é a base
+    if n.template(slab.partes[0]) != "model_templates:block/planks/v1/slab_bot":
+        erros.append(f"template usa a pasta do molde e a v1: {n.template(slab.partes[0])}")
+    if n.template(slab.partes[0], versao=2) != "model_templates:block/planks/v2/slab_bot":
+        erros.append("template da versão 2")
+    if n.template(escada.partes[0], versao=3) != "model_templates:block/planks/v3/stairs/east":
+        erros.append("template da escada na versão 3")
+    if n.template(slab.partes[0], "planks_b") != "model_templates:block/planks_b/v1/slab_bot":
         erros.append("template com o molde de outro projeto")
     variacoes = [
         n.modelo_do_jogo(cubo, cubo.partes[0], 2),

@@ -4,7 +4,7 @@ import heapq
 from itertools import permutations, product
 
 from nucleo.ajustes import TOLERANCIA_ROTULO_MISTO
-from nucleo.geometria import arredonda, pontos_da_face
+from nucleo.geometria import arredonda, girar_uv_180, pontos_da_face
 from nucleo.minecraft import (
     EIXO_DO_LADO,
     FACES,
@@ -320,10 +320,15 @@ def uv_da_face_base(f, d, de, para):
     return arredonda([ulo, vlo, uhi, vhi])
 
 
-def elemento_base(nome, de, para, lados, tex_de_face):
+def elemento_base(nome, de, para, lados, tex_de_face, giradas=()):
+    """Elemento da base. giradas = faces cuja textura está girada 180° neste model: as
+    superfícies lidas com essa textura ganham a UV girada."""
     faces = {}
     for d, (tipo, f) in lados.items():
-        cara = {"uv": uv_da_face_base(f, d, de, para), "texture": tex_de_face[f]}
+        uv = uv_da_face_base(f, d, de, para)
+        if f in giradas:
+            uv = girar_uv_180(uv)
+        cara = {"uv": uv, "texture": tex_de_face[f]}
         if tipo == "out":  # borda do bloco: some quando o bloco vizinho é cheio
             eixo = EIXO_DO_LADO[d]
             plano = para[eixo] if d in ("east", "up", "south") else de[eixo]

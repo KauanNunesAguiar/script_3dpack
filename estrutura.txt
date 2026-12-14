@@ -3,21 +3,40 @@ scripts/
   nucleo/              # sem tkinter, testável sem abrir janela
     minecraft.py       # FACES, NORMAL, PROJECAO, EIXO_DO_LADO (fatos do jogo)
     ajustes.py         # SALTO_MIN_BASE, EPS_BORDA... (parâmetros do algoritmo)
-    geometria.py  grade.py  imagens.py
+    geometria.py  grade.py
+    imagens.py         # PNG em base64, texturas animadas (quadros) e .mcmeta
     retangulos.py  recesso.py  relevo.py
     motor.py           # o antigo gerar_elementos, recebendo uma Parte
+    parte.py           # Parte: um arquivo de model (volume, nome, faces_giradas)
+    volume.py          # volume de uma parte (união de caixas) e superfícies expostas
+    modelo.py          # monta o template de uma parte (elementos + grupos do Blockbench)
+    texturas.py        # quais texturas o model usa e os slots (all, tex1)
   formas/              # uma forma = um arquivo
-    base.py            # contrato Forma/Parte
-    cubo.py  slab.py
-    escada.py  parede.py  cerca.py   # futuros
+    base.py            # contrato Forma/Parte (estados, rotacoes x/y do blockstate)
+    cubo.py  slab.py  escada.py
+    pilar.py           # vertical + horizontal (estilo vanilla do oak_log)
+    parede.py  cerca.py   # futuros (precisam de blockstate multipart)
     registro.py        # FORMAS = {"cubo": Cubo(), "slab": Slab(), ...}
-  projeto/
-    dados.py           # Textura, Molde, Bloco, Variacao (dataclasses)
-    arquivo.py         # salvar/abrir + migração de versões
+  projeto/             # sem tkinter e sem gerar arquivos do pack
+    dados.py           # Textura, Variacao, Bloco, Molde, Projeto (dataclasses; de/para dicts e JSON)
+    arquivo.py         # VERSAO_ATUAL, migrar, abrir/salvar, de_json/para_json,
+                       # listar_projetos, regerar_projeto(s), antigos_do_lote
   pack/
     caminhos.py        # namespaces e pastas (assets/minecraft/..., model_templates)
+    nomes.py           # nomes de bloco, model e template (<molde>/v1, v2...)
+    blocos.py          # blocos extras e variações: carregar PNGs, copiar, relevo próprio
     blockstate.py      # monta blockstates a partir da Forma
-    escritor.py        # grava tudo + manifesto
+    geracao.py         # gera os templates das partes (em paralelo)
+    escritor.py        # grava tudo + manifesto ("gerados")
   ui/
-    editor.py  janelas.py  visualizador.py  ferramentas.py
+    editor.py  janelas.py  mosaico.py  visualizador.py
+    ferramentas.py     # funções puras: pincel, bisel, ruído, deslocar, mosaico, mapa de alturas
+    constantes.py
   tests/
+    rodar_todos.py     # roda todos os test_*.py (test_interface pede tkinter e tela; use xvfb-run no Linux sem tela)
+
+Versão do arquivo do projeto (scripts/models/<bloco>.json), em projeto/arquivo.py:
+  1 uma forma só ("forma"), às vezes dentro de "gerador_dados"
+  2-4 várias formas, peso, variações e blocos extras
+  5 variações com relevo próprio
+  6 texturas com "mcmeta" (animação)

@@ -1,27 +1,32 @@
 """Blocos que reaproveitam os templates (o relevo) de um molde, e as variações de cada um.
 
-Formato (em memória e, com as imagens em base64, no arquivo do projeto):
+Formato (em memória; o arquivo do projeto, em base64, é lido e gravado por projeto/arquivo.py):
 
   variação = {"peso": 1, "molde": "", "texturas": {chave: {"nome": "oak_planks_b", "imagem": <PIL>}}}
+             (um bloco de duas texturas, como o pilar, tem duas chaves: a do lado e a da ponta)
              peso = chance relativa de o jogo escolher esta variação
              molde = vazio usa os templates do próprio projeto; ou o nome de outro molde já gerado
-             relevo = (opcional) {chave: grade 16x16}: a variação tem o relevo, e portanto o model,
-                      só dela. O escritor gera templates próprios para ela. Não se combina com
-                      "molde" (uma variação usa os templates de outro projeto OU tem relevo próprio).
+             relevo = (opcional, só nas variações 2, 3... do bloco principal) {chave: grade 16x16}:
+                      a variação ganha um relevo, e portanto um model, próprio: <molde>/v2, v3...
+                      Esse model pertence ao molde: a variação de mesmo número de todos os blocos
+                      dele (extras inclusive) o usa. Não se combina com "molde" (uma variação usa
+                      os templates de outro projeto OU o model próprio do molde).
 
   bloco extra = {"nome": "spruce_planks", "prefixo": "", "peso": 1, "texturas": {...},
                  "variacoes": [variação, ...]}
                 "texturas" e "peso" são os da variação 1 (a base); "variacoes" são as 2, 3...
+                As variações de um extra não têm "relevo": usam o model v2, v3... do molde.
 
 O bloco principal (o que se pinta) guarda a base em self.texturas, no editor, e só as variações
 2, 3... numa lista como esta.
 """
 
+import copy
 import os
 
 from PIL import Image
 
-from nucleo.imagens import png_de_base64, png_em_base64
+from nucleo.imagens import ler_mcmeta, tamanho_valido
 from nucleo.minecraft import TAMANHO
 from pack.caminhos import nome_de_recurso
 
@@ -33,50 +38,108 @@ def _ler_png(caminho):
         imagem = Image.open(caminho).convert("RGBA")
     except OSError as erro:
         return None, f"{arquivo}: não consegui abrir ({erro})"
-    if imagem.size != (TAMANHO, TAMANHO):
-        return None, f"{arquivo}: precisa ser {TAMANHO}x{TAMANHO} ({imagem.width}x{imagem.height})"
+    if not tamanho_valido(imagem):
+        return None, (
+            f"{arquivo}: precisa ser {TAMANHO}x{TAMANHO}, ou uma textura animada com {TAMANHO} de largura "
+            f"e altura múltipla de {TAMANHO} ({imagem.width}x{imagem.height})"
+        )
     return imagem, None
 
 
-def carregar_extras(caminhos_png, chave, ocupados):
-    """Cria um bloco extra por PNG 16x16; o nome do bloco vem do nome do arquivo.
-    chave = textura do molde que a imagem substitui. ocupados = nomes que já existem.
-    Devolve (novos, problemas); arquivos com problema são pulados e explicados."""
-    novos, problemas = [], []
-    usados = set(ocupados)
+# Blocos de duas texturas (pilar: lado e ponta). Cada PNG de ponta tem o nome do de lado mais
+# um destes sufixos: oak_log.png + oak_log_top.png. O de lado também pode terminar em _side.
+SUFIXOS_PONTA = ("_top", "_end")
+SUFIXO_LADO = "_side"
+
+
+def _como_tupla(chaves):
+    return (chaves,) if isinstance(chaves, str) else tuple(chaves)
+
+
+def _base_e_papel(arquivo):
+    """(nome base, "lado" ou "ponta") de um PNG de bloco com duas texturas."""
+    for sufixo in SUFIXOS_PONTA:
+        if arquivo.endswith(sufixo) and len(arquivo) > len(sufixo):
+            return arquivo[: -len(sufixo)], "ponta"
+    if arquivo.endswith(SUFIXO_LADO) and len(arquivo) > len(SUFIXO_LADO):
+        return arquivo[: -len(SUFIXO_LADO)], "lado"
+    return arquivo, "lado"
+
+
+def _agrupar_png(caminhos_png, duas):
+    """[(nome base, {papel: caminho})] e os problemas. Com uma textura, cada PNG é um grupo;
+    com duas, os PNGs de lado e de ponta com o mesmo nome base formam um par."""
+    grupos, problemas = {}, []
     for caminho in caminhos_png:
         arquivo = os.path.splitext(os.path.basename(caminho))[0]
-        nome = nome_de_recurso(arquivo)
-        if nome in usados:
-            problemas.append(f"{arquivo}: já existe um bloco com esse nome")
+        base, papel = _base_e_papel(arquivo) if duas else (arquivo, "lado")
+        if papel in grupos.setdefault(base, {}):
+            problemas.append(f"{arquivo}: já há outra imagem de {papel} para '{base}'")
             continue
+        grupos[base][papel] = caminho
+    saida = []
+    for base, g in grupos.items():
+        if duas and len(g) != 2:
+            falta = f"ponta ({base}_top.png)" if "ponta" not in g else f"lado ({base}.png)"
+            problemas.append(f"{base}: falta a imagem de {falta}")
+        elif g:
+            saida.append((base, g))
+    return saida, problemas
+
+
+def _ler_texturas(grupo, chaves, avisos):
+    """{chave: {"nome", "imagem", "mcmeta"?}} de um grupo (lado e, se houver, ponta), ou
+    (None, problema). chaves = (chave do lado,) ou (chave do lado, chave da ponta). O .mcmeta
+    ao lado do PNG (textura animada) vem junto; problemas dele vão para `avisos`."""
+    texturas = {}
+    for chave, papel in zip(chaves, ("lado", "ponta")):
+        caminho = grupo[papel]
         imagem, problema = _ler_png(caminho)
+        if problema:
+            return None, problema
+        texturas[chave] = {"nome": os.path.splitext(os.path.basename(caminho))[0], "imagem": imagem}
+        mcmeta, aviso = ler_mcmeta(caminho)
+        if mcmeta is not None:
+            texturas[chave]["mcmeta"] = mcmeta
+        if aviso:
+            avisos.append(aviso)
+    return texturas, None
+
+
+def carregar_extras(caminhos_png, chaves, ocupados):
+    """Cria um bloco extra por PNG 16x16 (ou por par lado + ponta, em blocos de duas texturas);
+    o nome do bloco vem do nome do arquivo. chaves = a textura do molde que a imagem substitui,
+    ou (lado, ponta). ocupados = nomes que já existem.
+    Devolve (novos, problemas); arquivos com problema são pulados e explicados."""
+    chaves = _como_tupla(chaves)
+    grupos, problemas = _agrupar_png(caminhos_png, len(chaves) == 2)
+    novos, usados = [], set(ocupados)
+    for base, grupo in grupos:
+        nome = nome_de_recurso(base)
+        if nome in usados:
+            problemas.append(f"{base}: já existe um bloco com esse nome")
+            continue
+        texturas, problema = _ler_texturas(grupo, chaves, problemas)
         if problema:
             problemas.append(problema)
             continue
         usados.add(nome)
-        novos.append(
-            {
-                "nome": nome,
-                "prefixo": "",
-                "peso": 1,
-                "texturas": {chave: {"nome": arquivo, "imagem": imagem}},
-                "variacoes": [],
-            }
-        )
+        novos.append({"nome": nome, "prefixo": "", "peso": 1, "texturas": texturas, "variacoes": []})
     return novos, problemas
 
 
-def carregar_variacoes(caminhos_png, chave):
-    """Cria uma variação (peso 1, molde do projeto) por PNG 16x16. Devolve (novas, problemas)."""
-    novas, problemas = [], []
-    for caminho in caminhos_png:
-        imagem, problema = _ler_png(caminho)
+def carregar_variacoes(caminhos_png, chaves):
+    """Cria uma variação (peso 1, molde do projeto) por PNG 16x16, ou por par lado + ponta.
+    Devolve (novas, problemas)."""
+    chaves = _como_tupla(chaves)
+    grupos, problemas = _agrupar_png(caminhos_png, len(chaves) == 2)
+    novas = []
+    for _, grupo in grupos:
+        texturas, problema = _ler_texturas(grupo, chaves, problemas)
         if problema:
             problemas.append(problema)
             continue
-        arquivo = os.path.splitext(os.path.basename(caminho))[0]
-        novas.append({"peso": 1, "molde": "", "texturas": {chave: {"nome": arquivo, "imagem": imagem}}})
+        novas.append({"peso": 1, "molde": "", "texturas": texturas})
     return novas, problemas
 
 
@@ -88,12 +151,13 @@ def copiar_relevo(relevo):
     return {k: [linha[:] for linha in grade] for k, grade in relevo.items()}
 
 
-def dar_relevo_proprio(variacao, chave, grade_base):
+def dar_relevo_proprio(variacao, relevos_base):
     """A variação passa a ter relevo próprio, começando como cópia do relevo da base.
+    relevos_base = {chave: grade} de cada textura que o bloco usa (uma, ou duas no pilar).
     Devolve False (sem mexer) se ela já usa o molde de outro projeto, que não combina com isso."""
     if variacao.get("molde"):
         return False
-    variacao["relevo"] = {chave: [linha[:] for linha in grade_base]}
+    variacao["relevo"] = copiar_relevo(relevos_base)
     return True
 
 
@@ -105,8 +169,16 @@ def tirar_relevo_proprio(variacao):
 # ----- cópias (o desfazer guarda o estado inteiro, e as imagens são editáveis) -----
 
 
+def copiar_textura(x):
+    """Cópia de {"nome", "imagem", "mcmeta"?} (as imagens são editáveis; o .mcmeta é só lido)."""
+    copia = {"nome": x["nome"], "imagem": x["imagem"].copy()}
+    if x.get("mcmeta") is not None:
+        copia["mcmeta"] = copy.deepcopy(x["mcmeta"])
+    return copia
+
+
 def copiar_skin(texturas):
-    return {k: {"nome": x["nome"], "imagem": x["imagem"].copy()} for k, x in texturas.items()}
+    return {k: copiar_textura(x) for k, x in texturas.items()}
 
 
 def copiar_variacao(variacao):
@@ -127,65 +199,4 @@ def copiar_extra(extra):
         "peso": extra.get("peso", 1),
         "texturas": copiar_skin(extra["texturas"]),
         "variacoes": [copiar_variacao(v) for v in extra.get("variacoes", [])],
-    }
-
-
-# ----- arquivo do projeto (as texturas são identificadas pelo índice, como em "texturas") -----
-
-
-def _skin_para_json(texturas, indices):
-    return {
-        indices[k]: {"nome": x["nome"], "png": png_em_base64(x["imagem"])}
-        for k, x in texturas.items()
-        if k in indices
-    }
-
-
-def _skin_de_json(dados, mapa):
-    return {
-        mapa[k]: {"nome": x["nome"], "imagem": png_de_base64(x["png"])} for k, x in dados.items()
-    }
-
-
-def variacao_para_json(variacao, indices):
-    dados = {
-        "peso": variacao.get("peso", 1),
-        "molde": variacao.get("molde", ""),
-        "texturas": _skin_para_json(variacao["texturas"], indices),
-    }
-    if variacao.get("relevo"):
-        dados["relevo"] = {indices[k]: grade for k, grade in variacao["relevo"].items() if k in indices}
-    return dados
-
-
-def variacao_de_json(dados, mapa):
-    variacao = {
-        "peso": int(dados.get("peso", 1)),
-        "molde": dados.get("molde", ""),
-        "texturas": _skin_de_json(dados["texturas"], mapa),
-    }
-    if dados.get("relevo"):
-        variacao["relevo"] = {
-            mapa[k]: [[float(v) for v in linha] for linha in grade] for k, grade in dados["relevo"].items()
-        }
-    return variacao
-
-
-def extra_para_json(extra, indices):
-    return {
-        "nome": extra["nome"],
-        "prefixo": extra.get("prefixo", ""),
-        "peso": extra.get("peso", 1),
-        "texturas": _skin_para_json(extra["texturas"], indices),
-        "variacoes": [variacao_para_json(v, indices) for v in extra.get("variacoes", [])],
-    }
-
-
-def extra_de_json(dados, mapa):
-    return {
-        "nome": dados["nome"],
-        "prefixo": dados.get("prefixo", ""),
-        "peso": int(dados.get("peso", 1)),
-        "texturas": _skin_de_json(dados["texturas"], mapa),
-        "variacoes": [variacao_de_json(v, mapa) for v in dados.get("variacoes", [])],
     }

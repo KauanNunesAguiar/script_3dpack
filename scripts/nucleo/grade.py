@@ -14,6 +14,11 @@ def altura_em(grade, x, z):
     return 0.0
 
 
+def girar_180(grade):
+    """A grade girada 180°: o pixel (x, z) vai para (15 - x, 15 - z)."""
+    return [linha[::-1] for linha in grade[::-1]]
+
+
 def parte_positiva(grade):
     return [[h if h > 0 else 0.0 for h in linha] for linha in grade]
 

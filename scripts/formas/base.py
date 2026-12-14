@@ -17,6 +17,9 @@ class Forma:
     # blockstate: pares (estado, id da parte). A parte pode ser de outra forma
     # (o slab duplo usa o cubo). Ex.: ("type=bottom", "slab_baixo")
     estados: tuple[tuple[str, str], ...] = ()
+    # rotação (x, y), em graus, que o blockstate aplica ao model de um estado: pares
+    # (estado, (x, y)). O pilar usa o mesmo model horizontal nos eixos x e z, girado.
+    rotacoes: tuple[tuple[str, tuple[int, int]], ...] = ()
     # parte que o item mostra no inventário e na mão. O item usa o model <bloco><sufixo da forma>
     # (ex.: block/cobblestone_stairs); se nenhuma parte tem esse nome, ele é gerado.
     item: str = ""
