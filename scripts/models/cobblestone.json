@@ -1,5 +1,5 @@
 {
-  "versao": 5,
+  "versao": 7,
   "nome": "cobblestone",
   "prefixo": "cobblestone",
   "molde": "cobble",
@@ -22,6 +22,7 @@
   "texturas": {
     "0": {
       "nome": "padrao",
+      "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR4nGOsqKj4z0ABYKJE86gBEMDEQCFgGjWAYTQMGCgPAwABSgKHwEXtDQAAAABJRU5ErkJggg==",
       "relevo": [
         [
           0.0,
@@ -311,11 +312,11 @@
           0.0,
           0.0
         ]
-      ],
-      "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR4nGOsqKj4z0ABYKJE86gBEMDEQCFgGjWAYTQMGCgPAwABSgKHwEXtDQAAAABJRU5ErkJggg=="
+      ]
     },
     "1": {
       "nome": "cobblestone",
+      "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABX0lEQVR4nGWTMW7CQBBFx9aWRO7tiHShIl1QOIBv4Av4AORYrtxaIvIBSB0q6EAKvRV6R2+lb02ckbB2/86fnf93SN53u/HnfreyLI1o29ayLItrMNbDMNj1crXT+WSr55WtX9YTlopMIsDmdRMPq6r6QyZYU+T4dbTPwyFiafyaRXD5tLTb7XsigkGe4xTJ8yJiSV3XIwVoDYCO/F6J4GAUkxyKBT6PRfFPX9/3cQ9OIAmcoAjBWdJ13fix39vbdhtbpG1Ct0LCF8Kbp+5SABbcKB8IsIfFIhblJgieTHEKBjlMMgcKr9vLIo/ieo2gRGnU83iyZMkTGQg3eLK6kfO+I0jcrkJIpaPABhNFUnsaHC6AyE+myicuDnPNuolCXrsK8iIa9cmD3CXjgRyWLEZd3ogoXvTAJ0uCfzLvi+RpUpOmaeIo++GQHEnxEulGo0yE+cjOi8z/H+iXiZz9Avg6iQScjY4BAAAAAElFTkSuQmCC",
       "relevo": [
         [
           0.0,
@@ -605,10 +606,10 @@
           0.25,
           0.0
         ]
-      ],
-      "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABX0lEQVR4nGWTMW7CQBBFx9aWRO7tiHShIl1QOIBv4Av4AORYrtxaIvIBSB0q6EAKvRV6R2+lb02ckbB2/86fnf93SN53u/HnfreyLI1o29ayLItrMNbDMNj1crXT+WSr55WtX9YTlopMIsDmdRMPq6r6QyZYU+T4dbTPwyFiafyaRXD5tLTb7XsigkGe4xTJ8yJiSV3XIwVoDYCO/F6J4GAUkxyKBT6PRfFPX9/3cQ9OIAmcoAjBWdJ13fix39vbdhtbpG1Ct0LCF8Kbp+5SABbcKB8IsIfFIhblJgieTHEKBjlMMgcKr9vLIo/ieo2gRGnU83iyZMkTGQg3eLK6kfO+I0jcrkJIpaPABhNFUnsaHC6AyE+myicuDnPNuolCXrsK8iIa9cmD3CXjgRyWLEZd3ogoXvTAJ0uCfzLvi+RpUpOmaeIo++GQHEnxEulGo0yE+cjOi8z/H+iXiZz9Avg6iQScjY4BAAAAAElFTkSuQmCC"
+      ]
     }
   },
+  "ajustes": {},
   "gerados": {
     "cubo": [
       "assets/model_templates/models/block/cobble/v1/block.json",

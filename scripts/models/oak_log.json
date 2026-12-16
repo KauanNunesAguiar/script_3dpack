@@ -1,5 +1,5 @@
 {
-  "versao": 6,
+  "versao": 7,
   "nome": "oak_log",
   "prefixo": "",
   "molde": "log",
@@ -901,6 +901,7 @@
       ]
     }
   },
+  "ajustes": {},
   "gerados": {
     "pilar": [
       "assets/model_templates/models/block/log/v1/pillar.json",

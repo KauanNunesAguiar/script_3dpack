@@ -1,5 +1,5 @@
 {
-  "versao": 6,
+  "versao": 7,
   "nome": "diorite",
   "prefixo": "diorite",
   "molde": "diorite",
@@ -1198,6 +1198,7 @@
       ]
     }
   },
+  "ajustes": {},
   "gerados": {
     "cubo": [
       "assets/model_templates/models/block/diorite/v1/block.json",
