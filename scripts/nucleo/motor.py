@@ -3,7 +3,7 @@ Base com recessos vazios + relevo positivo de cada face."""
 
 from nucleo.ajustes import FRACAO_MIN_BASE, PASSO_RECESSO, SALTO_MIN_BASE
 from nucleo.geometria import girar_uv_180
-from nucleo.grade import girar_180, parte_negativa, parte_positiva, recortar_mascara
+from nucleo.grade import girar_180, nova_grade, parte_negativa, parte_positiva, recortar_mascara
 from nucleo.minecraft import FACES, NOMES_FACE
 from nucleo.parte import CUBO_INTEIRO
 from nucleo.recesso import caixa_do_recesso, decompor_base, elemento_base
@@ -33,17 +33,19 @@ def quantas_na_base(base):
     return corte if melhor >= SALTO_MIN_BASE else 1
 
 
-def gerar_elementos(faces, texturas, tex_de_face, parte=CUBO_INTEIRO):
+def gerar_elementos(faces, texturas, tex_de_face, parte=CUBO_INTEIRO, sem_relevo=()):
     """Devolve (elementos, pastas) de uma parte. Base em caixas (com recessos vazios)
     e relevo positivo. Cada face da textura vale para as superfícies (patches) que o
     volume da parte expõe naquela direção: só os pixels da máscara do patch contam, e o
-    relevo sai do plano do patch."""
+    relevo sai do plano do patch. As faces em sem_relevo são tratadas como lisas (ajuste da forma)."""
     patches = patches_do_volume(parte.volume)
     giradas = set(parte.faces_giradas)
 
     def relevo_da_face(f):
         """Relevo na posição em que ele aparece no model: numa face com a textura girada
         180°, o pixel (x, z) da textura aparece em (15 - x, 15 - z)."""
+        if f in sem_relevo:
+            return nova_grade()
         grade = texturas[faces[f]]["relevo"]
         return girar_180(grade) if f in giradas else grade
 

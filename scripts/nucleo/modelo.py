@@ -6,7 +6,7 @@ from nucleo.parte import CUBO_INTEIRO
 from nucleo.texturas import nomes_dos_slots, texturas_usadas
 
 
-def gerar_modelo(faces, texturas, parte=CUBO_INTEIRO, parent=None, credito=None):
+def gerar_modelo(faces, texturas, parte=CUBO_INTEIRO, parent=None, credito=None, sem_relevo=()):
     """Template de uma parte da forma (cubo, slab...), sem texturas definidas.
 
     As faces apontam para variáveis (#all, #tex1...) que o model do jogo define,
@@ -14,7 +14,7 @@ def gerar_modelo(faces, texturas, parte=CUBO_INTEIRO, parent=None, credito=None)
     usados = texturas_usadas(faces)
     slots = nomes_dos_slots(usados)
     tex_de_face = {f: f"#{slots[faces[f]]}" for f in FACES}
-    elementos, pastas = gerar_elementos(faces, texturas, tex_de_face, parte)
+    elementos, pastas = gerar_elementos(faces, texturas, tex_de_face, parte, sem_relevo)
     for el in elementos:
         el["faces"] = {d: el["faces"][d] for d in ORDEM_BLOCKBENCH if d in el["faces"]}
 

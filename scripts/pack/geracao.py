@@ -10,14 +10,15 @@ import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 
+from nucleo.ajuste import aplicar, faces_sem_relevo
 from nucleo.modelo import gerar_modelo
 
 MIN_PARA_PARALELO = 4  # com menos partes, criar processos custa mais do que ajuda
 
 
 def _gerar(tarefa):
-    faces, relevos, parte, parent, credito = tarefa
-    return parte.id, gerar_modelo(faces, relevos, parte, parent, credito)
+    faces, relevos, parte, parent, credito, sem_relevo = tarefa
+    return parte.id, gerar_modelo(faces, relevos, parte, parent, credito, sem_relevo)
 
 
 def _em_paralelo(tarefas, partes, progresso):
@@ -36,11 +37,25 @@ def _em_paralelo(tarefas, partes, progresso):
     return resultados
 
 
-def gerar_templates(faces, texturas, partes, credito=None, progresso=None):
+def gerar_templates(faces, texturas, partes, credito=None, progresso=None, ajustes=None, relevo_da_forma=True):
     """partes = [(forma, parte)]. Devolve {id da parte: template}, na ordem de partes.
-    progresso(feitas, total, nome) é chamado a cada parte pronta."""
+    progresso(feitas, total, nome) é chamado a cada parte pronta.
+    ajustes = {id da forma: ajuste} (nucleo/ajuste.py): cada forma recebe o relevo com o ajuste dela.
+    relevo_da_forma=False ignora o relevo próprio das formas (as variações com model próprio)."""
     relevos = {c: {"relevo": t["relevo"]} for c, t in texturas.items()}  # só isso é usado
-    tarefas = [(faces, relevos, parte, forma.parent, credito) for forma, parte in partes]
+    ajustes = ajustes or {}
+    por_forma = {}  # o ajuste é feito uma vez por forma, não por parte
+    for forma, _ in partes:
+        if forma.id not in por_forma:
+            ajuste = ajustes.get(forma.id)
+            por_forma[forma.id] = (
+                aplicar(relevos, ajuste, relevo_da_forma) if ajuste else relevos,
+                faces_sem_relevo(ajuste),
+            )
+    tarefas = [
+        (faces, por_forma[forma.id][0], parte, forma.parent, credito, por_forma[forma.id][1])
+        for forma, parte in partes
+    ]
 
     resultados = None
     if len(tarefas) >= MIN_PARA_PARALELO and (os.cpu_count() or 1) > 1:

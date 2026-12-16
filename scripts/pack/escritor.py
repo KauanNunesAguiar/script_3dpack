@@ -7,6 +7,7 @@ import posixpath
 from dataclasses import dataclass, field
 
 from formas.registro import FORMA_DA_PARTE, PARTES
+from nucleo.ajuste import normalizar as normalizar_ajuste, resumo as resumo_do_ajuste
 from nucleo.imagens import n_quadros, quadros_do_mcmeta, tamanho_valido
 from nucleo.minecraft import TAMANHO
 from nucleo.texturas import nomes_das_texturas, nomes_dos_slots, texturas_usadas
@@ -26,6 +27,7 @@ class Resultado:
     avisos: list = field(default_factory=list)
     antigos: list = field(default_factory=list)  # gerados antes por este projeto, fora dele agora
     elementos: dict = field(default_factory=dict)  # nome da parte -> quantos elementos o template tem
+    ajustes: dict = field(default_factory=dict)  # nome da forma -> resumo do ajuste de relevo aplicado
 
     def adicionar(self, categoria, caminho, forma=None):
         self.arquivos.append(caminho)
@@ -50,6 +52,8 @@ class Resultado:
                     f"Elementos: {sum(contagens.values())} em {len(contagens)} templates "
                     f"(de {min(contagens.values())} a {contagens[maior]}, o maior é {maior})"
                 )
+        if self.ajustes:
+            linhas.append("Ajustes de relevo: " + "; ".join(f"{forma} ({texto})" for forma, texto in self.ajustes.items()))
         if self.blocos:
             linhas.append("Blocos: " + ", ".join(self.blocos))
         return "\n".join(linhas)
@@ -135,7 +139,7 @@ def _validar(blocos, formas, usados, slots):
             if len(quais) > 1:
                 raise ValueError(
                     f"As formas {' e '.join(quais)} gerariam o mesmo bloco ({id_do_bloco}). "
-                    "Marque só uma delas: o pilar substitui o cubo."
+                    "Marque só uma delas: cada uma substitui o cubo comum."
                 )
     for forma in formas:
         ids = [n.id_do_bloco(forma) for n, _ in blocos]
@@ -145,6 +149,23 @@ def _validar(blocos, formas, usados, slots):
                 "Mais de um bloco geraria o mesmo id: " + ", ".join(repetidos)
                 + ". Ajuste o prefixo de algum deles."
             )
+
+
+def _validar_ajustes(ajustes, formas, texturas):
+    """Os ajustes das formas que estão sendo geradas, normalizados (o das outras formas é ignorado).
+    Levanta ValueError se algum estiver errado."""
+    saida = {}
+    for forma in formas:
+        try:
+            ajuste = normalizar_ajuste((ajustes or {}).get(forma.id))
+        except ValueError as erro:
+            raise ValueError(f"Ajuste de relevo da forma {forma.nome}: {erro}") from erro
+        desconhecidas = [c for c in ajuste.get("relevo", {}) if c not in texturas]
+        if desconhecidas:
+            raise ValueError(f"Ajuste de relevo da forma {forma.nome}: relevo próprio de uma textura que o bloco não usa.")
+        if ajuste:
+            saida[forma.id] = ajuste
+    return saida
 
 
 def _relativo(caminho, raiz):
@@ -235,7 +256,7 @@ def apagar_antigos(raiz, relativos):
 
 def escrever_bloco(
     nome, formas, faces, texturas, projeto, raiz=caminhos.RAIZ, progresso=None,
-    prefixo="", molde="", extras=(), peso=1, variacoes=(),
+    prefixo="", molde="", extras=(), peso=1, variacoes=(), ajustes=None,
 ):
     """Grava o bloco principal e os extras que usam o mesmo molde, com as variações de cada um.
 
@@ -248,6 +269,9 @@ def escrever_bloco(
     demais variações usam o v1 (ver pack/blocos.py).
     variacoes = as variações 2, 3... do principal.
     extras = blocos que reaproveitam o molde (ver pack/blocos.py para o formato).
+    ajustes = {id da forma: ajuste} com o que muda o relevo de uma forma só (nucleo/ajuste.py): escala,
+    tetos, faces sem relevo e relevo próprio. O relevo próprio vale no model v1; as variações com
+    model próprio (v2, v3...) mantêm o relevo delas, e escala, tetos e faces valem em todos.
     projeto = dados do gerador (relevo e PNG em base64); ganha a lista "gerados" (o manifesto).
     progresso(feitas, total, nome_da_parte) é chamado enquanto os templates são gerados."""
     resultado = Resultado()
@@ -275,7 +299,11 @@ def escrever_bloco(
             )
         )
     _validar(blocos, formas, usados, slots)
+    ajustes = _validar_ajustes(ajustes, formas, texturas)
     principal = blocos[0][0]
+    for forma in formas:
+        if forma.id in ajustes:
+            resultado.ajustes[forma.nome] = resumo_do_ajuste(ajustes[forma.id])
 
     for forma in formas:
         parent = caminhos.caminho_do_modelo(forma.parent, raiz)
@@ -284,7 +312,7 @@ def escrever_bloco(
 
     # templates: o relevo é do molde, então são gerados uma vez só
     partes = [(forma, parte) for forma in formas for parte in forma.partes]
-    templates = gerar_templates(faces, texturas, partes, CREDITO, progresso)
+    templates = gerar_templates(faces, texturas, partes, CREDITO, progresso, ajustes)
     for forma, parte in partes:
         resultado.elementos[parte.nome] = len(templates[parte.id]["elements"])
         destino = caminhos.caminho_do_modelo(principal.template(parte), raiz)
@@ -299,7 +327,7 @@ def escrever_bloco(
             continue
         versoes_proprias.add(k)
         relevos = {c: {"relevo": v["relevo"][c]} for c in usados}
-        modelos = gerar_templates(faces, relevos, partes, CREDITO, progresso)
+        modelos = gerar_templates(faces, relevos, partes, CREDITO, progresso, ajustes, relevo_da_forma=False)
         for forma, parte in partes:
             resultado.elementos[f"{parte.nome} v{k}"] = len(modelos[parte.id]["elements"])
             destino = caminhos.caminho_do_modelo(principal.template(parte, versao=k), raiz)

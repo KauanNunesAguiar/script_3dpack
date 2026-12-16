@@ -144,6 +144,8 @@ class Molde:
     formas: list = field(default_factory=lambda: ["cubo"])  # ids das formas (formas/registro.py)
     faces: dict = field(default_factory=dict)  # {face: chave da textura}
     texturas: dict = field(default_factory=dict)  # {chave: Textura, com relevo}
+    # ajustes de relevo por forma, {id da forma: ajuste} (nucleo/ajuste.py); só as formas ajustadas
+    ajustes: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -156,11 +158,11 @@ class Projeto:
     extras: list = field(default_factory=list)  # list[Bloco]
 
     @classmethod
-    def de_argumentos(cls, nome, prefixo, molde, formas, peso, faces, texturas, extras, variacoes):
+    def de_argumentos(cls, nome, prefixo, molde, formas, peso, faces, texturas, extras, variacoes, ajustes=None):
         """A partir dos dicionários do editor e do escritor (veja escrever_bloco)."""
         return cls(
             nome, prefixo, peso,
-            Molde(molde, list(formas), dict(faces), _texturas_de_dicts(texturas)),
+            Molde(molde, list(formas), dict(faces), _texturas_de_dicts(texturas), dict(ajustes or {})),
             [Variacao.de_dict(v) for v in variacoes],
             [Bloco.de_dict(e) for e in extras],
         )
@@ -177,4 +179,5 @@ class Projeto:
             "texturas": {k: t.para_dict() for k, t in self.molde.texturas.items()},
             "extras": [e.para_dict() for e in self.extras],
             "variacoes": [v.para_dict() for v in self.variacoes],
+            "ajustes": dict(self.molde.ajustes),
         }

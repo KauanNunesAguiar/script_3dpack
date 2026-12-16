@@ -109,13 +109,22 @@ def _desenha_face(canvas, imagem, tela, tex):
     canvas.alpha_composite(tile, dest=(x0, y0))
 
 
-def renderizar(modelo, imagens, rotacao=0):
+def e_da_base(elemento):
+    """Os elementos da base se chamam base_001..., base2_001...; o relevo que sai tem o nome da face."""
+    return elemento["name"].startswith("base")
+
+
+def renderizar(modelo, imagens, rotacao=0, so_base=False, contorno=False):
     """Desenha o model. imagens = dicionário {variável de textura: imagem PIL RGBA}, ex.: {"all": img}.
-    rotacao = quantos quartos de volta (0 a 3) em torno do eixo Y."""
+    rotacao = quantos quartos de volta (0 a 3) em torno do eixo Y.
+    so_base = esconde o relevo que sai e deixa só a base (com os recessos); contorno = risca as
+    arestas de cada face, para ver os degraus do relevo."""
     meio = TAMANHO_IMG / 2
     canvas = Image.new("RGBA", (TAMANHO_IMG, TAMANHO_IMG), FUNDO)
     faces = []
     for el in modelo["elements"]:
+        if so_base and not e_da_base(el):
+            continue
         de, para = el["from"], el["to"]
         for lado, face in el["faces"].items():
             normal = _rot_vec(NORMAL[lado], rotacao)
@@ -138,6 +147,8 @@ def renderizar(modelo, imagens, rotacao=0):
     faces.sort(key=lambda t: t[0])  # do fundo para a frente
     for _, tela, imagem, tex in faces:
         _desenha_face(canvas, imagem, tela, tex)
+        if contorno:
+            ImageDraw.Draw(canvas).line(tela + [tela[0]], fill=(0, 0, 0, 255), width=1)
     return canvas
 
 
@@ -148,6 +159,8 @@ class JanelaVisualizacao:
         self.obter_modelo = obter_modelo
         self.rotacao = 0
         self.foto = None
+        self.so_base = tk.BooleanVar(value=False)
+        self.contorno = tk.BooleanVar(value=False)
         self.janela = tk.Toplevel(pai)
         self.janela.title("Visualização 3D")
         self.janela.transient(pai)
@@ -166,6 +179,14 @@ class JanelaVisualizacao:
             side="left", padx=4
         )
         tk.Button(botoes, text="Atualizar", command=self.atualizar).pack(side="left")
+        opcoes = tk.Frame(self.janela)
+        opcoes.pack(fill="x", padx=8, pady=(0, 8))
+        tk.Checkbutton(
+            opcoes, text="Só a base (esconde o relevo que sai)", variable=self.so_base, command=self.atualizar
+        ).pack(side="left")
+        tk.Checkbutton(
+            opcoes, text="Contorno das faces", variable=self.contorno, command=self.atualizar
+        ).pack(side="left", padx=8)
 
         self.atualizar()
 
@@ -175,7 +196,7 @@ class JanelaVisualizacao:
 
     def atualizar(self):
         modelo, imagens = self.obter_modelo()
-        imagem = renderizar(modelo, imagens, self.rotacao)
+        imagem = renderizar(modelo, imagens, self.rotacao, self.so_base.get(), self.contorno.get())
         self.foto = ImageTk.PhotoImage(imagem)
         self.tela.config(image=self.foto)
         self.info.config(

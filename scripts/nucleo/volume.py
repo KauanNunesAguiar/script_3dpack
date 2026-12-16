@@ -7,8 +7,11 @@ caem nela. O relevo pintado em um pixel vale para o patch que contém o pixel.
 No cubo, cada face tem um patch que cobre a textura inteira. Num slab de baixo, as laterais
 só cobrem as linhas de baixo e o "up" fica em y=8. Numa escada, a textura de oeste se divide
 entre a frente do degrau baixo (x=0) e o espelho do degrau alto (x=8).
+
+Bordas fora da grade de pixels (0,5 px) entram: o patch cobre todo pixel que a superfície toca.
 """
 
+import math
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -50,14 +53,14 @@ def celulas_solidas(volume, cortes):
     }
 
 
-def _inteiro(x):
+def _pixel(x, para_cima):
+    """Pixel da textura que a borda x alcança. Borda na grade vale ela mesma; borda fracionada
+    (a placa de pressão afundada tem 0,5 px de altura) alcança o pixel que ela corta:
+    o mínimo arredonda para baixo e o máximo para cima."""
     r = round(x)
-    if abs(x - r) > 1e-6:
-        raise ValueError(
-            f"Superfície com borda fora da grade de pixels ({x}): formas com "
-            "coordenadas fracionadas ainda não são suportadas."
-        )
-    return r
+    if abs(x - r) < 1e-6:
+        return r
+    return math.ceil(x) if para_cima else math.floor(x)
 
 
 @lru_cache(maxsize=None)
@@ -82,8 +85,8 @@ def patches_do_volume(volume):
                     u, v = PROJECAO[d](*p)
                     us.append(u)
                     vs.append(v)
-            u0, u1 = _inteiro(min(us)), _inteiro(max(us))
-            v0, v1 = _inteiro(min(vs)), _inteiro(max(vs))
+            u0, u1 = _pixel(min(us), False), _pixel(max(us), True)
+            v0, v1 = _pixel(min(vs), False), _pixel(max(vs), True)
             mascara = mascaras.setdefault(
                 (d, plano), [[False] * TAMANHO for _ in range(TAMANHO)]
             )

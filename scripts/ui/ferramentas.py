@@ -166,6 +166,16 @@ def ruido(grade, valor, densidade, semente, so_zeros=True):
 # ----- como o relevo aparece na tela -----
 
 
+def filtrar_relevo(relevo, modo):
+    """O relevo só com o que sai ("fora") ou só com o que entra ("dentro"); "tudo" devolve o mesmo.
+    É só para a vista: não mexe no relevo de verdade."""
+    if modo == "fora":
+        return [[h if h > 0 else 0.0 for h in linha] for linha in relevo]
+    if modo == "dentro":
+        return [[h if h < 0 else 0.0 for h in linha] for linha in relevo]
+    return relevo
+
+
 def camada_do_relevo(relevo, maximo=RELEVO_MAX):
     """Imagem RGBA 16x16 com o relevo por cima da textura: vermelho sai, azul entra."""
     camada = Image.new("RGBA", (TAMANHO, TAMANHO), (0, 0, 0, 0))

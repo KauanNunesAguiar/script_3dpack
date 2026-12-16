@@ -14,13 +14,16 @@ from dataclasses import dataclass
 from pack.caminhos import NS_JOGO, NS_TEMPLATES
 
 # o final do nome do bloco que não entra no nome das variantes (oak_planks -> oak_slab)
-_REGRAS = (("_planks", ""), ("_bricks", "_brick"), ("_tiles", "_tile"), ("_block", ""))
+_REGRAS = (
+    ("_planks", ""), ("_bricks", "_brick"), ("_tiles", "_tile"), ("_block", ""),
+    ("_carpet", ""), ("_wool", ""),  # white_wool ou white_carpet -> white_carpet
+)
 _EXATOS = {"bricks": "brick"}
 
 
 def prefixo_automatico(nome):
     """Palpite do prefixo no padrão do vanilla. cobblestone -> cobblestone (cobblestone_slab),
-    oak_planks -> oak, stone_bricks -> stone_brick, quartz_block -> quartz.
+    oak_planks -> oak, stone_bricks -> stone_brick, quartz_block -> quartz, white_wool -> white.
     Quando o palpite não serve, é só preencher o prefixo na interface."""
     if nome in _EXATOS:
         return _EXATOS[nome]

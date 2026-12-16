@@ -9,13 +9,17 @@ scripts/
     motor.py           # o antigo gerar_elementos, recebendo uma Parte
     parte.py           # Parte: um arquivo de model (volume, nome, faces_giradas)
     volume.py          # volume de uma parte (união de caixas) e superfícies expostas
+    ajuste.py          # ajuste de relevo de uma forma: escala, tetos, faces sem relevo, relevo próprio
     modelo.py          # monta o template de uma parte (elementos + grupos do Blockbench)
     texturas.py        # quais texturas o model usa e os slots (all, tex1)
   formas/              # uma forma = um arquivo
     base.py            # contrato Forma/Parte (estados, rotacoes x/y do blockstate)
     cubo.py  slab.py  escada.py
     pilar.py           # vertical + horizontal (estilo vanilla do oak_log)
-    parede.py  cerca.py   # futuros (precisam de blockstate multipart)
+    cubo_direcional.py cubo_giro.py   # facing -> y; quatro giros sorteados (stone, dirt...)
+    placa_pressao.py  botao.py  tapete.py  neve.py
+    cerca.py  parede.py   # blockstate multipart (Forma.multipart)
+    portao.py          # 12 partes, 16 estados (facing x in_wall x open)
     registro.py        # FORMAS = {"cubo": Cubo(), "slab": Slab(), ...}
   projeto/             # sem tkinter e sem gerar arquivos do pack
     dados.py           # Textura, Variacao, Bloco, Molde, Projeto (dataclasses; de/para dicts e JSON)
@@ -29,14 +33,17 @@ scripts/
     geracao.py         # gera os templates das partes (em paralelo)
     escritor.py        # grava tudo + manifesto ("gerados")
   ui/
-    editor.py  janelas.py  mosaico.py  visualizador.py
-    ferramentas.py     # funções puras: pincel, bisel, ruído, deslocar, mosaico, mapa de alturas
+    editor.py          # janela em abas: Pintar, Transformar, Formas, Ajuste, Bloco, Vista
+    janelas.py  mosaico.py  visualizador.py   # o 3D tem "só a base" e "contorno"
+    ferramentas.py     # funções puras: pincel, bisel, ruído, deslocar, mosaico, mapa de alturas, filtro da vista
     constantes.py
   tests/
     rodar_todos.py     # roda todos os test_*.py (test_interface pede tkinter e tela; use xvfb-run no Linux sem tela)
+    tk_falso.py        # tkinter falso e estrito, para test_interface_falsa.py rodar sem tela nem tkinter
 
 Versão do arquivo do projeto (scripts/models/<bloco>.json), em projeto/arquivo.py:
   1 uma forma só ("forma"), às vezes dentro de "gerador_dados"
   2-4 várias formas, peso, variações e blocos extras
   5 variações com relevo próprio
   6 texturas com "mcmeta" (animação)
+  7 ajustes de relevo por forma ("ajustes": {id da forma: {escala, fora, dentro, faces_sem_relevo, relevo}})

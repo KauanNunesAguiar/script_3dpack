@@ -6,6 +6,7 @@ Versões do arquivo (o campo "versao"):
   2-4              várias formas ("formas"), peso, variações e blocos extras
   5                variações com relevo próprio ("relevo")
   6                texturas com "mcmeta" (animação) e texturas em pilha de quadros
+  7                "ajustes": ajustes de relevo por forma (escala, tetos, faces sem relevo, relevo próprio)
 Cada passo é só um campo a mais, então migrar() completa o que falta; abrir() sempre devolve um Projeto
 completo, e salvar() grava a versão atual. Um arquivo de versão MAIS NOVA que a deste programa não é aberto
 (para não perder campos que ele não conhece).
@@ -16,12 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from formas.registro import FORMAS
+from nucleo.ajuste import normalizar as normalizar_ajuste
 from nucleo.minecraft import FACES
 from pack.caminhos import pasta_projetos
 from pack.escritor import escrever_bloco
 from projeto.dados import Bloco, Molde, Projeto, Textura, Variacao
 
-VERSAO_ATUAL = 6
+VERSAO_ATUAL = 7
 
 SEM_DADOS = (
     "Este JSON não tem os dados do gerador. Importe um arquivo da pasta scripts/models "
@@ -57,10 +59,46 @@ def migrar(dados):
     if "formas" not in g:  # versão 1: uma forma só; as mais antigas eram cubos
         g["formas"] = [g["forma"]] if "forma" in g else ["cubo"]
     g.pop("forma", None)
-    for campo, padrao in (("nome", "bloco"), ("prefixo", ""), ("molde", ""), ("peso", 1), ("extras", []), ("variacoes", [])):
+    for campo, padrao in (("nome", "bloco"), ("prefixo", ""), ("molde", ""), ("peso", 1), ("extras", []), ("variacoes", []), ("ajustes", {})):
         g.setdefault(campo, padrao)
     g["versao"] = VERSAO_ATUAL
     return g
+
+
+def _normalizar(id_forma, ajuste):
+    try:
+        return normalizar_ajuste(ajuste)
+    except ValueError as erro:
+        nome = FORMAS[id_forma].nome if id_forma in FORMAS else id_forma
+        raise ValueError(f"Ajuste de relevo da forma {nome}: {erro}") from erro
+
+
+def _ajustes_de_json(ajustes, mapa):
+    """{id da forma: ajuste} do JSON (o relevo próprio vem por índice de textura). Formas que este
+    programa não conhece e ajustes sem efeito são descartados."""
+    saida = {}
+    for id_forma, ajuste in (ajustes or {}).items():
+        if id_forma not in FORMAS:
+            continue
+        ajuste = dict(ajuste)
+        if ajuste.get("relevo"):
+            ajuste["relevo"] = {mapa[k]: g for k, g in ajuste["relevo"].items() if k in mapa}
+        ajuste = _normalizar(id_forma, ajuste)
+        if ajuste:
+            saida[id_forma] = ajuste
+    return saida
+
+
+def _ajustes_para_json(ajustes, indices):
+    saida = {}
+    for id_forma, ajuste in ajustes.items():
+        ajuste = _normalizar(id_forma, ajuste)
+        if not ajuste:
+            continue
+        if ajuste.get("relevo"):
+            ajuste["relevo"] = {indices[k]: g for k, g in ajuste["relevo"].items() if k in indices}
+        saida[id_forma] = ajuste
+    return saida
 
 
 def de_json(dados):
@@ -76,7 +114,7 @@ def de_json(dados):
         formas = [f for f in g["formas"] if f in FORMAS] or ["cubo"]
         return Projeto(
             g["nome"], g["prefixo"], int(g["peso"]),
-            Molde(g["molde"], formas, {f: mapa[g["faces"][f]] for f in FACES}, texturas),
+            Molde(g["molde"], formas, {f: mapa[g["faces"][f]] for f in FACES}, texturas, _ajustes_de_json(g["ajustes"], mapa)),
             [Variacao.de_json(v, mapa) for v in g["variacoes"]],
             [Bloco.de_json(e, mapa) for e in g["extras"]],
         )
@@ -99,6 +137,7 @@ def para_json(projeto):
         "extras": [e.para_json(indices) for e in projeto.extras],
         "faces": {f: indices[projeto.molde.faces[f]] for f in FACES},
         "texturas": {indices[k]: t.para_json() for k, t in projeto.molde.texturas.items()},
+        "ajustes": _ajustes_para_json(projeto.molde.ajustes, indices),
     }
 
 
@@ -186,6 +225,7 @@ def regerar_projeto(caminho, raiz, progresso=None):
             extras=a["extras"],
             peso=a["peso"],
             variacoes=a["variacoes"],
+            ajustes=a["ajustes"],
         )
     except (OSError, ValueError) as erro:
         return ResultadoDoProjeto(nome, erro=str(erro))
